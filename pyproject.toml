@@ -1,29 +1,30 @@
 [project]
 name = "docupilot"
 version = "1.0.0"
-description = "AI research assistant: arXiv search, PDF RAG and cited LaTeX literature reviews with LangGraph and open LLMs."
+description = "AI research assistant: arXiv search, PDF RAG and cited LaTeX literature reviews, with a web app."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Sahil Mishra" }]
-keywords = ["rag", "langchain", "langgraph", "huggingface", "llama", "gemini", "arxiv", "latex", "research"]
+keywords = ["rag", "langchain", "langgraph", "groq", "fastapi", "arxiv", "latex", "research"]
 dependencies = [
     "langchain-core>=0.3.30",
     "langchain-text-splitters>=0.3.0",
     "langchain-openai>=0.3.0",
-    "fastembed>=0.5",
-    "langchain-google-genai>=2.1.0",
     "langgraph>=0.3.0",
+    "fastembed>=0.5",
     "pydantic>=2.7",
     "pypdf>=4.0",
     "fpdf2>=2.7",
     "requests>=2.31",
     "python-dotenv>=1.0",
-    "streamlit>=1.36",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+dev = ["pytest>=8.0", "ruff>=0.5", "httpx>=0.27"]
 
 [project.scripts]
 docupilot = "docupilot.cli:main"

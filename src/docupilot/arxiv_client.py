@@ -47,7 +47,8 @@ class Paper:
             (w for w in re.findall(r"[a-z]+", self.title.lower()) if w not in {"a", "an", "the", "on", "of"}),
             "paper",
         )
-        return f"{surname or 'anon'}{self.year}{first_word}"
+        year = self.year if self.year.isdigit() else ""  # keys must stay [A-Za-z0-9] for citation parsing
+        return f"{surname or 'anon'}{year}{first_word}"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -217,7 +218,8 @@ def search_papers(query: str, max_results: int = 5, cache_dir: Path | None = Non
         if cache_file.exists():
             return [Paper(**p) for p in json.loads(cache_file.read_text(encoding="utf-8"))]
     try:
-        papers = search_arxiv(query, max_results=max_results)
+        # One quick attempt: when arXiv is struggling, OpenAlex answers faster than retries would.
+        papers = search_arxiv(query, max_results=max_results, timeout=10.0, retries=1)
     except RuntimeError as exc:
         logger.info("%s Falling back to OpenAlex.", exc)
         papers = search_openalex(query, max_results=max_results)

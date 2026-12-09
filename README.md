@@ -2,60 +2,62 @@
 
 [![CI](https://github.com/sahilmishra108/Docupilot/actions/workflows/ci.yml/badge.svg)](https://github.com/sahilmishra108/Docupilot/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-web%20app-009688)
 ![LangGraph](https://img.shields.io/badge/LangGraph-agent-1C3C3C)
-![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97-Hugging%20Face-FFD21E)
-![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4)
+![Groq](https://img.shields.io/badge/Groq-LLM-F55036)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-DocuPilot turns a research topic into a **cited literature review**. It searches arXiv, downloads and
-parses the papers, builds a retrieval-augmented (RAG) index over their full text, summarises each paper
-with grounded evidence and writes a structured **LaTeX report with a bibliography**. You can then chat
-with the papers, and every answer cites its source.
+DocuPilot turns a research question into a **cited literature review**. It searches arXiv, reads the
+papers' full text, builds a retrieval-augmented (RAG) index, summarises every paper from its own text and
+writes a structured review with citations, downloadable as **PDF and LaTeX**. Then you can ask the papers
+questions, and every answer comes with page-level sources.
 
-> A literature review usually means 40 open tabs. DocuPilot turns them into one LaTeX report.
+> A literature review usually means 40 open tabs. DocuPilot turns them into one report.
 
 ## Features
 
 | | |
 |---|---|
-| 🤗 **Open or hosted models** | Open-weight LLMs (gpt-oss-120b, Qwen3, Llama, Gemma) via Groq's free tier or Hugging Face Inference Providers, or Google Gemini. |
-| 🔎 **Smart arXiv search** | The LLM plans 2-3 complementary queries. Results are interleaved and de-duplicated. If arXiv rate-limits, search falls back to OpenAlex. |
-| 📄 **Full-text PDF parsing** | PDFs are downloaded (and cached), cleaned and split into page-tagged chunks. |
-| 🧠 **RAG knowledge base** | Local `bge-small-en-v1.5` embeddings (or Gemini) plus a vector index. Retrieval can be filtered to a single paper. |
-| 🧾 **Grounded summaries** | Schema-validated JSON (problem, method, findings, limitations, relevance) built from retrieved passages, with automatic self-repair. |
-| ✍️ **LaTeX literature review** | Thematic sections, research gaps, `\cite{}` citations and a bibliography, compiled to PDF. |
-| 💬 **Chat with papers** | Q&A over the index with `[cite_key] p.N` sources. You can upload your own PDFs too. |
-| 🖥️ **Two interfaces** | A Streamlit web app and a `docupilot` CLI. |
+| 🖥️ **Web app** | A custom web interface with live step-by-step progress, a typeset report with clickable citations, paper cards and a chat. |
+| 🔎 **Smart search** | The LLM plans 2-3 complementary arXiv queries; results are merged and de-duplicated. If arXiv rate-limits, search falls back to OpenAlex. |
+| 📄 **Full-text reading** | PDFs are downloaded (and cached), cleaned and split into page-tagged passages. |
+| 🧠 **RAG knowledge base** | Local `bge-small-en-v1.5` embeddings (free, no key) plus a vector index; retrieval can be filtered to a single paper. |
+| 🧾 **Grounded summaries** | Schema-validated JSON (problem, method, findings, limitations) built from retrieved passages, with automatic self-repair. |
+| ✍️ **LaTeX report** | Thematic sections, research gaps, `\cite{}` citations and a bibliography, compiled to PDF. |
+| 💬 **Ask the papers** | Cited Q&A over the index. Upload your own PDFs to add them to the knowledge base. |
+| 🔒 **Secrets stay server-side** | The Groq key and model name never reach the browser, not even inside error messages. |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[Topic] --> B[plan_queries<br/>LLM]
-    B --> C[search<br/>arXiv API]
-    C --> D[ingest<br/>PDF → chunks → embeddings]
-    D --> E[summarize<br/>RAG per paper]
-    E --> F[synthesize<br/>RAG across papers]
-    F --> G[render<br/>LaTeX → PDF]
+    UI[Web app<br/>HTML/CSS/JS] <-->|REST + Server-Sent Events| API[FastAPI server]
+    API --> P
+    subgraph P[LangGraph research pipeline]
+        direction LR
+        B[plan queries] --> C[search arXiv] --> D[read PDFs<br/>chunk + embed] --> E[summarise<br/>RAG per paper] --> F[synthesise<br/>RAG across papers] --> G[render<br/>LaTeX → PDF]
+    end
     D -.-> KB[(Vector index)]
-    KB -.-> E & F & Q[Chat Q&A]
+    KB -.-> E & F & Q[Ask the papers]
+    P -->|Groq API| LLM[(gpt-oss-120b)]
 ```
 
-The workflow is a **LangGraph `StateGraph`** ([`pipeline.py`](src/docupilot/pipeline.py)). Each node is a
-plain method, and the graph streams state updates, so the UI shows live progress.
+Each research run is a background job. The server streams each finished step to the browser over
+Server-Sent Events, so the progress timeline updates live.
 
 ```
 src/docupilot/
-├── arxiv_client.py   # typed arXiv Atom API client (retries, timeouts)
-├── pdf_loader.py     # download/cache PDFs, extract + chunk text with citation metadata
-├── rag.py            # KnowledgeBase: vector index, filtered retrieval, cited Q&A
-├── schemas.py        # Pydantic structured-output schemas
+├── server.py         # FastAPI: jobs, live progress (SSE), Q&A, uploads, downloads, static web app
+├── web/              # the web app: index.html, styles.css, app.js (no build step)
 ├── pipeline.py       # LangGraph research workflow
+├── rag.py            # KnowledgeBase: vector index, filtered retrieval, cited Q&A
+├── llm.py            # Groq chat model, local embeddings, schema-validated JSON output
+├── arxiv_client.py   # arXiv client with rate limiting, OpenAlex fallback and caching
+├── pdf_loader.py     # download/cache PDFs, extract + chunk text with citation metadata
 ├── latex.py          # safe LaTeX rendering, citations, Tectonic/pdflatex + pure-Python PDF fallback
-├── llm.py            # Groq / HF / Gemini model factories, local embeddings, validated JSON output
-├── config.py         # env-based settings
-└── cli.py            # `docupilot` command
-app.py                # Streamlit UI
+├── schemas.py        # Pydantic output schemas
+├── config.py         # server-side settings from .env
+└── cli.py            # `docupilot serve | research | search`
 ```
 
 ## Quick start
@@ -65,33 +67,21 @@ git clone https://github.com/sahilmishra108/Docupilot.git
 cd Docupilot
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-cp .env.example .env                                 # then set GROQ_API_KEY (or another provider's key)
+cp .env.example .env                                 # then set GROQ_API_KEY
+docupilot serve --open
 ```
 
-Pick a model provider in `.env` (or in the app's sidebar):
+This opens <http://localhost:8000>. Get a free Groq API key at <https://console.groq.com/keys>.
 
-| Provider | What runs where | Key |
-|---|---|---|
-| `groq` (default) | Open LLM (`openai/gpt-oss-120b`) on Groq's free tier; embeddings run locally | [Groq API key](https://console.groq.com/keys), free with no card |
-| `huggingface` | Open LLM via [HF Inference Providers](https://huggingface.co/docs/inference-providers); embeddings run locally | [HF token](https://huggingface.co/settings/tokens) with *Inference Providers* permission. Free accounts get a small monthly credit. |
-| `gemini` | Gemini chat and embeddings | [Gemini API key](https://aistudio.google.com/apikey) (free tier available) |
-
-### Web app
-
-```bash
-streamlit run app.py
-```
-
-If no key is set in `.env`, you can paste one into the sidebar. It is kept only for that browser session.
+The server listens only on your machine by default. Use `--host 0.0.0.0` to share it on your network.
+Reviews are kept in memory until the server restarts.
 
 ### CLI
 
 ```bash
 docupilot search "retrieval augmented generation"          # no API key needed
-docupilot research "diffusion models for medical imaging" --max-papers 5 --chat
+docupilot research "diffusion models for medical imaging" --max-papers 4 --chat
 ```
-
-Reports are written to `.docupilot/reports/<topic>.tex` and `.pdf`.
 
 ### LaTeX output
 
@@ -103,26 +93,34 @@ PATH, the report is typeset with LaTeX. Otherwise DocuPilot renders a clean PDF 
 
 ```bash
 docker build -t docupilot .
-docker run -p 8501:8501 --env-file .env docupilot
+docker run -p 8000:8000 --env-file .env docupilot
 ```
 
-The image includes Tectonic, so PDFs are always LaTeX-typeset.
+The image includes Tectonic, so PDFs are always LaTeX-typeset. The key is passed in at runtime and is
+never baked into the image.
 
-## Configuration
+## API
+
+Interactive docs are at `/api/docs` while the server is running.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/jobs` | Start a review: `{"topic": "...", "max_papers": 4}` |
+| `GET` | `/api/jobs/{id}/events` | Live progress (Server-Sent Events) |
+| `GET` | `/api/jobs/{id}` | Status, papers, analyses and report |
+| `POST` | `/api/jobs/{id}/ask` | Cited Q&A: `{"question": "..."}` |
+| `POST` | `/api/jobs/{id}/documents` | Add your own PDF (multipart) |
+| `GET` | `/api/jobs/{id}/report.pdf` · `.tex` | Downloads |
+
+## Configuration (`.env`, server only)
 
 | Variable | Default |
 |---|---|
-| `DOCUPILOT_PROVIDER` | `groq` (or `huggingface`, `gemini`) |
-| `GROQ_API_KEY` | *(required for the Groq provider)* |
-| `DOCUPILOT_GROQ_CHAT_MODEL` | `openai/gpt-oss-120b` |
-| `HF_TOKEN` | *(required for the Hugging Face provider)* |
-| `DOCUPILOT_HF_CHAT_MODEL` | `meta-llama/Llama-3.3-70B-Instruct` |
-| `DOCUPILOT_HF_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` (local, via FastEmbed) |
-| `GOOGLE_API_KEY` | *(required for the Gemini provider)* |
-| `DOCUPILOT_GEMINI_CHAT_MODEL` | `gemini-2.5-flash` |
-| `DOCUPILOT_GEMINI_EMBEDDING_MODEL` | `models/gemini-embedding-001` |
+| `GROQ_API_KEY` | *(required)* |
+| `DOCUPILOT_MODEL` | `openai/gpt-oss-120b` |
+| `DOCUPILOT_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` (runs locally) |
 | `DOCUPILOT_MAX_PAGES` | `20` pages read per paper |
-| `DOCUPILOT_DATA_DIR` | `.docupilot` (PDF cache and reports) |
+| `DOCUPILOT_DATA_DIR` | `.docupilot` (PDF, search and model caches) |
 
 ## Testing
 
@@ -133,7 +131,7 @@ ruff check .
 
 ## Roadmap
 
-- Persistent vector store (Chroma/FAISS) shared across sessions
+- Persistent storage for reviews and a shared vector store
 - Semantic Scholar and PubMed sources
 - BibTeX export and citation-graph exploration
 

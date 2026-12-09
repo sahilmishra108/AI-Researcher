@@ -33,27 +33,21 @@ def test_schema_text_is_normalised():
     assert s.body == "Para one.\n\nPara two with $\\nabla f$ and more."
 
 
-def test_billing_errors_are_fatal_and_readable():
-    from docupilot.pipeline import raise_if_fatal
+def test_model_errors_become_safe_messages():
+    from docupilot.pipeline import ModelServiceError, raise_if_fatal
 
     class Err(Exception):
-        status_code = 402
-        body = {"error": "Purchase pre-paid credits"}
+        status_code = 404
+        body = {"error": {"message": "The model `secret-model-name` does not exist"}}
 
-    with pytest.raises(RuntimeError, match="402: Purchase pre-paid credits.*no credits left"):
+    with pytest.raises(ModelServiceError) as info:
         raise_if_fatal(Err())
+    assert "no longer available" in str(info.value)
+    assert "secret-model-name" not in str(info.value)  # model name never reaches users
     raise_if_fatal(ValueError("not fatal"))  # other errors pass through untouched
 
 
-def test_settings_pick_key_for_provider():
-    s = Settings(provider="huggingface", hf_token="hf", google_api_key="g")
-    assert s.api_key == "hf" and s.chat_model == s.hf_chat_model
-    g = Settings(provider="gemini", hf_token="", google_api_key="g")
-    assert g.require_api_key() == "g"
-    with pytest.raises(RuntimeError, match="HF_TOKEN"):
-        Settings(provider="huggingface", hf_token="").require_api_key()
-    q = Settings(provider="groq", groq_api_key="gk")
-    assert q.api_key == "gk" and q.chat_model == q.groq_chat_model
-    assert q.embedding_model == q.hf_embedding_model  # local embeddings
+def test_settings_require_groq_key():
+    assert Settings(groq_api_key="gk").require_api_key() == "gk"
     with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
-        Settings(provider="groq", groq_api_key="").require_api_key()
+        Settings(groq_api_key="").require_api_key()

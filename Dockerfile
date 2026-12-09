@@ -9,7 +9,9 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-cache-dir .
-COPY app.py ./
 
-EXPOSE 8501
-CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+# Pass the key at runtime (docker run --env-file .env ...); it is never baked into the image.
+ENV DOCUPILOT_DATA_DIR=/data
+VOLUME /data
+EXPOSE 8000
+CMD ["docupilot", "serve", "--host", "0.0.0.0", "--port", "8000"]

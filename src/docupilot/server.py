@@ -1,0 +1,333 @@
+"""DocuPilot web server: a JSON API plus the static web app.  Run with ``docupilot serve``.
+
+The Groq API key and model name stay on the server. Nothing the browser receives contains them,
+including error messages, which are mapped to safe, user-facing text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .config import get_settings
+from .pdf_loader import chunk_paper, load_uploaded_pdf
+from .pipeline import STEP_LABELS, ModelServiceError, ResearchPipeline, raise_if_fatal
+
+logger = logging.getLogger(__name__)
+
+WEB_DIR = Path(__file__).parent / "web"
+MIN_PAPERS, MAX_PAPERS, DEFAULT_PAPERS = 2, 8, 4
+MAX_JOBS = 30  # finished jobs kept in memory
+MAX_RUNNING = 2  # concurrent research runs (Groq's free tier is rate-limited)
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+PipelineFactory = Callable[[], ResearchPipeline]
+
+
+class ResearchRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=200)
+    max_papers: int = Field(DEFAULT_PAPERS, ge=MIN_PAPERS, le=MAX_PAPERS)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=2, max_length=1000)
+
+
+@dataclass
+class Job:
+    id: str
+    topic: str
+    max_papers: int
+    pipeline: ResearchPipeline
+    status: str = "queued"  # queued | running | done | error
+    error: str | None = None
+    created: float = field(default_factory=time.time)
+    finished: float | None = None
+    events: list[dict[str, Any]] = field(default_factory=list)
+    state: dict[str, Any] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)  # guards the knowledge base
+
+    def emit(self, event: dict[str, Any]) -> None:
+        self.events.append(event)
+
+
+def public_error(exc: Exception) -> str:
+    """A message that is safe and useful to show in the browser."""
+    try:
+        raise_if_fatal(exc)
+    except ModelServiceError as fatal:
+        return str(fatal)
+    if isinstance(exc, ModelServiceError):
+        return str(exc)
+    if type(exc) in (RuntimeError, ValueError):  # our own messages, e.g. "No arXiv papers found ..."
+        return str(exc)
+    return "Something went wrong while generating the review. Please try again."
+
+
+def _step_detail(step: str, update: dict, job: Job) -> str:
+    if step == "plan_queries":
+        return " · ".join(update.get("queries", []))
+    if step == "search":
+        return f"{len(update.get('papers', []))} papers selected"
+    if step == "ingest":
+        kb = job.pipeline.kb
+        return f"{kb.chunk_count} passages indexed from {len(kb.papers)} papers"
+    if step == "summarize":
+        return f"{len(update.get('summaries', []))} papers analysed"
+    if step == "synthesize":
+        report = update.get("report")
+        return report.title if report else ""
+    if step == "render":
+        return "PDF and LaTeX ready"
+    return ""
+
+
+def _paper_json(paper, summary=None, index: int | None = None) -> dict:
+    return {
+        "id": paper.arxiv_id,
+        "number": index,
+        "cite_key": paper.cite_key,
+        "title": paper.title,
+        "authors": paper.authors,
+        "year": paper.year if paper.year.isdigit() else None,
+        "abstract": paper.summary,
+        "url": paper.abs_url if paper.abs_url.startswith("http") else None,
+        "pdf_url": paper.pdf_url or None,
+        "analysis": summary.model_dump(exclude={"arxiv_id"}) if summary else None,
+    }
+
+
+def job_json(job: Job) -> dict:
+    s = job.state
+    summaries = {x.arxiv_id: x for x in s.get("summaries", [])}
+    papers = s.get("papers", [])
+    research_ids = {p.arxiv_id for p in papers}
+    uploads = [p for pid, p in job.pipeline.kb.papers.items() if pid not in research_ids]
+    return {
+        "id": job.id,
+        "topic": job.topic,
+        "max_papers": job.max_papers,
+        "status": job.status,
+        "error": job.error,
+        "created": job.created,
+        "finished": job.finished,
+        "completed_steps": [e["step"] for e in job.events if e["type"] == "step"],
+        "queries": s.get("queries", []),
+        "warnings": s.get("warnings", []),
+        "papers": [_paper_json(p, summaries.get(p.arxiv_id), i) for i, p in enumerate(papers, start=1)],
+        "documents": [_paper_json(p) for p in uploads],
+        "chunks": job.pipeline.kb.chunk_count,
+        "report": s["report"].model_dump() if "report" in s else None,
+        "has_pdf": "pdf" in s,
+        "typeset_with_latex": s.get("pdf_engine") == "latex",
+    }
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "report"
+
+
+def default_pipeline_factory() -> PipelineFactory:
+    """Share one chat client and one embedding model across jobs; each job gets its own index."""
+    from .llm import make_chat_model, make_embeddings
+
+    shared: dict[str, Any] = {}
+    lock = threading.Lock()
+
+    def factory() -> ResearchPipeline:
+        settings = get_settings()
+        with lock:
+            if "llm" not in shared:
+                shared["llm"] = make_chat_model(settings)
+                shared["embeddings"] = make_embeddings(settings)
+        return ResearchPipeline(shared["llm"], shared["embeddings"], settings)
+
+    return factory
+
+
+def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
+    factory = pipeline_factory or default_pipeline_factory()
+    jobs: dict[str, Job] = {}
+    jobs_lock = threading.Lock()
+
+    app = FastAPI(title="DocuPilot", version=__version__, docs_url="/api/docs", redoc_url=None)
+
+    def get_job(job_id: str) -> Job:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "This review no longer exists. Reviews are kept until the server restarts.")
+        return job
+
+    def run_job(job: Job) -> None:
+        job.status = "running"
+        job.emit({"type": "status", "status": "running"})
+        try:
+            for step, update in job.pipeline.stream(job.topic, job.max_papers):
+                job.state.update(update)
+                job.emit({"type": "step", "step": step, "label": STEP_LABELS.get(step, step),
+                          "detail": _step_detail(step, update, job)})
+            job.status = "done"
+            job.emit({"type": "done"})
+        except Exception as exc:
+            logger.exception("Research job %s failed", job.id)
+            job.status, job.error = "error", public_error(exc)
+            job.emit({"type": "error", "message": job.error})
+        finally:
+            job.finished = time.time()
+
+    # ---- API ------------------------------------------------------------------------------
+
+    @app.get("/api/config")
+    def config() -> dict:
+        return {
+            "version": __version__,
+            "ready": bool(get_settings().groq_api_key),
+            "papers": {"min": MIN_PAPERS, "max": MAX_PAPERS, "default": DEFAULT_PAPERS},
+            "steps": [{"id": k, "label": v} for k, v in STEP_LABELS.items()],
+        }
+
+    @app.get("/api/jobs")
+    def list_jobs() -> list[dict]:
+        recent = sorted(jobs.values(), key=lambda j: j.created, reverse=True)
+        return [{"id": j.id, "topic": j.topic, "status": j.status, "created": j.created,
+                 "papers": len(j.state.get("papers", []))} for j in recent]
+
+    @app.post("/api/jobs", status_code=201)
+    def create_job(req: ResearchRequest) -> dict:
+        topic = " ".join(req.topic.split())
+        with jobs_lock:
+            if sum(j.status in ("queued", "running") for j in jobs.values()) >= MAX_RUNNING:
+                raise HTTPException(429, "Two reviews are already running. Please wait for one to finish.")
+            try:
+                pipeline = factory()
+            except RuntimeError as exc:
+                logger.error("Cannot start research: %s", exc)
+                raise HTTPException(503, "The server isn't configured with an AI service key yet.") from exc
+            job = Job(id=uuid.uuid4().hex[:12], topic=topic, max_papers=req.max_papers, pipeline=pipeline)
+            jobs[job.id] = job
+            finished = sorted((j for j in jobs.values() if j.status in ("done", "error")), key=lambda j: j.created)
+            for old in finished[: max(0, len(finished) - MAX_JOBS)]:
+                jobs.pop(old.id, None)
+        threading.Thread(target=run_job, args=(job,), daemon=True, name=f"job-{job.id}").start()
+        return job_json(job)
+
+    @app.get("/api/jobs/{job_id}")
+    def read_job(job_id: str) -> dict:
+        return job_json(get_job(job_id))
+
+    @app.get("/api/jobs/{job_id}/events")
+    async def job_events(job_id: str) -> StreamingResponse:
+        job = get_job(job_id)
+
+        async def stream():
+            sent, last_write = 0, time.monotonic()
+            while True:
+                while sent < len(job.events):
+                    event = job.events[sent]
+                    sent += 1
+                    last_write = time.monotonic()
+                    yield f"data: {json.dumps(event)}\n\n"
+                    if event["type"] in ("done", "error"):
+                        return
+                if time.monotonic() - last_write > 15:
+                    last_write = time.monotonic()
+                    yield ": keep-alive\n\n"
+                await asyncio.sleep(0.25)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/jobs/{job_id}/ask")
+    def ask(job_id: str, req: AskRequest) -> dict:
+        job = get_job(job_id)
+        if job.status != "done":
+            raise HTTPException(409, "The review is still being generated.")
+        with job.lock:
+            try:
+                answer = job.pipeline.kb.ask(job.pipeline.llm, req.question.strip())
+            except Exception as exc:
+                logger.exception("Question failed for job %s", job.id)
+                raise HTTPException(502, public_error(exc)) from exc
+        seen, sources = set(), []
+        for doc in answer.sources:
+            key = (doc.metadata.get("arxiv_id"), doc.metadata.get("page"))
+            if key in seen:
+                continue
+            seen.add(key)
+            sources.append({
+                "id": doc.metadata.get("arxiv_id"),
+                "cite_key": doc.metadata.get("cite_key"),
+                "title": doc.metadata.get("title"),
+                "page": doc.metadata.get("page"),
+                "url": doc.metadata.get("source") if str(doc.metadata.get("source", "")).startswith("http")
+                else None,
+                "snippet": doc.page_content[:280],
+            })
+        return {"answer": answer.text, "sources": sources}
+
+    @app.post("/api/jobs/{job_id}/documents", status_code=201)
+    def upload(job_id: str, file: UploadFile = File(...)) -> dict:  # noqa: B008
+        job = get_job(job_id)
+        if job.status != "done":
+            raise HTTPException(409, "Wait for the review to finish before adding documents.")
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "PDFs up to 25 MB are supported.")
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(415, "Only PDF files are supported.")
+        settings = job.pipeline.settings
+        try:
+            paper, pages = load_uploaded_pdf(file.filename or "document.pdf", data, settings.max_pages_per_paper)
+        except Exception as exc:
+            raise HTTPException(422, "This PDF couldn't be read.") from exc
+        chunks = chunk_paper(paper, pages, settings.chunk_size, settings.chunk_overlap)
+        with job.lock:
+            job.pipeline.kb.add(paper, chunks)
+        return {"document": _paper_json(paper), "chunks": len(chunks)}
+
+    @app.get("/api/jobs/{job_id}/report.pdf")
+    def report_pdf(job_id: str) -> Response:
+        job = get_job(job_id)
+        if "pdf" not in job.state:
+            raise HTTPException(404, "The report isn't ready yet.")
+        return Response(job.state["pdf"], media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{_slug(job.topic)}.pdf"'})
+
+    @app.get("/api/jobs/{job_id}/report.tex")
+    def report_tex(job_id: str) -> Response:
+        job = get_job(job_id)
+        if "latex" not in job.state:
+            raise HTTPException(404, "The report isn't ready yet.")
+        return Response(job.state["latex"], media_type="application/x-tex; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{_slug(job.topic)}.tex"'})
+
+    # ---- web app --------------------------------------------------------------------------
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
+    import uvicorn
+
+    uvicorn.run(create_app(), host=host, port=port, log_level="info")

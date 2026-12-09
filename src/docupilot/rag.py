@@ -70,7 +70,7 @@ class KnowledgeBase:
 
 
 def _content_text(content) -> str:
-    """Gemini may return a list of content parts; flatten to plain text."""
+    """Chat models may return a list of content parts; flatten to plain text."""
     if isinstance(content, str):
         return content
     parts = []

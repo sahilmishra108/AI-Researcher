@@ -1,4 +1,4 @@
-"""Command-line interface: ``docupilot research "topic"`` and ``docupilot search "query"``."""
+"""Command-line interface: ``docupilot serve``, ``docupilot research "topic"``, ``docupilot search "query"``."""
 
 from __future__ import annotations
 
@@ -57,10 +57,30 @@ def cmd_research(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .server import serve
+
+    url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}"
+    print(f"DocuPilot is running at {url}  (Ctrl+C to stop)")
+    if args.open:
+        import threading
+        import webbrowser
+
+        threading.Timer(1.5, webbrowser.open, args=(url,)).start()
+    serve(host=args.host, port=args.port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="docupilot", description="AI research assistant for arXiv literature.")
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    w = sub.add_parser("serve", help="Start the DocuPilot web app.")
+    w.add_argument("--host", default="127.0.0.1", help="Use 0.0.0.0 to allow other devices (default: local only)")
+    w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--open", action="store_true", help="Open the app in your browser.")
+    w.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("search", help="Search arXiv (no API key needed).")
     s.add_argument("query")
@@ -69,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
 
     r = sub.add_parser("research", help="Run the full pipeline and produce a LaTeX/PDF literature review.")
     r.add_argument("topic")
-    r.add_argument("--max-papers", type=int, default=5)
+    r.add_argument("--max-papers", type=int, default=4)
     r.add_argument("--out", help="Output directory (default: .docupilot/reports)")
     r.add_argument("--chat", action="store_true", help="Ask follow-up questions after the report is generated.")
     r.set_defaults(func=cmd_research)

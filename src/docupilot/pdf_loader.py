@@ -17,7 +17,7 @@ from .arxiv_client import Paper
 logger = logging.getLogger(__name__)
 
 
-def download_pdf(paper: Paper, cache_dir: Path, timeout: float = 60.0) -> bytes:
+def download_pdf(paper: Paper, cache_dir: Path, timeout: float = 45.0) -> bytes:
     """Return PDF bytes for ``paper``, using an on-disk cache."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     path = cache_dir / (re.sub(r"[^\w.-]", "_", paper.arxiv_id) + ".pdf")

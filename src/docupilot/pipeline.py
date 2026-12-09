@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypedDict
 
 from langchain_core.embeddings import Embeddings
@@ -28,31 +29,29 @@ logger = logging.getLogger(__name__)
 SearchFn = Callable[[str, int], list[Paper]]
 
 
+class ModelServiceError(RuntimeError):
+    """A model-service failure that retrying can't fix. Its message is safe to show to end users:
+    it never contains the API key or the model name (the full detail is only logged server-side)."""
+
+
+_FATAL_MESSAGES = {
+    401: "The AI service rejected the server's API key. The server administrator needs to update it.",
+    402: "The AI service account is out of credits. The server administrator needs to top it up.",
+    403: "The server's API key doesn't have permission to use the AI service.",
+    404: "The configured AI model is no longer available. The server administrator needs to change it.",
+    413: "This request is too large for the AI service's limits. Try reviewing fewer papers.",
+    429: "The AI service's free-tier rate limit is used up. Wait a minute and try again, or review fewer papers.",
+}
+
+
 def raise_if_fatal(exc: Exception) -> None:
-    """Re-raise auth/billing errors with a readable message: retrying or degrading can't fix those."""
+    """Turn auth, billing, model and quota errors into a :class:`ModelServiceError`.
+    Retrying or degrading can't fix those, so the run should stop with a clear message."""
     status = getattr(exc, "status_code", None)
-    hints = {
-        401: "The API key is invalid or expired.",
-        402: "The provider account has no credits left (Hugging Face free accounts get a small monthly "
-             "allowance). Add credits, or switch provider in the sidebar / DOCUPILOT_PROVIDER.",
-        403: "The key lacks permission. For Hugging Face, enable 'Make calls to Inference Providers'.",
-        404: "This provider doesn't serve that model (providers retire models often). Pick another "
-             "model in the sidebar or set the provider's DOCUPILOT_*_CHAT_MODEL.",
-        413: "The request is larger than the provider's per-minute token limit. Review fewer papers, "
-             "or pick a model with higher limits.",
-        429: "The provider's rate limit or daily quota is used up. Wait a minute and retry, review fewer "
-             "papers, or pick another model or provider.",
-    }
-    if status not in hints:
+    if status not in _FATAL_MESSAGES:
         return
-    body = getattr(exc, "body", None)
-    if isinstance(body, dict):
-        body = body.get("error", body)
-    if isinstance(body, dict):  # OpenAI-style {"error": {"message": ...}}
-        body = body.get("message", body)
-    detail = body or exc
-    hint = hints[status]
-    raise RuntimeError(f"Model provider error {status}: {str(detail).rstrip('.')}. {hint}") from exc
+    logger.error("Model service error %s: %s", status, exc)
+    raise ModelServiceError(_FATAL_MESSAGES[status]) from exc
 
 
 class ResearchState(TypedDict, total=False):
@@ -122,16 +121,24 @@ class ResearchPipeline:
             raise RuntimeError(f"No arXiv papers found for {state['topic']!r}. Try a broader topic.")
         return {"papers": papers, "warnings": warnings}
 
+    def _read_paper(self, paper: Paper) -> list[str]:
+        return extract_pages(self.pdf_fetcher(paper), max_pages=self.settings.max_pages_per_paper)
+
     def ingest(self, state: ResearchState) -> dict:
         warnings = list(state.get("warnings", []))
-        for paper in state["papers"]:
-            try:
-                pages = extract_pages(self.pdf_fetcher(paper), max_pages=self.settings.max_pages_per_paper)
-            except Exception as exc:
-                warnings.append(f"Could not read full text of {paper.arxiv_id}; using abstract only ({exc}).")
-                pages = []
-            chunks = chunk_paper(paper, pages, self.settings.chunk_size, self.settings.chunk_overlap)
-            self.kb.add(paper, chunks)
+        papers = state["papers"]
+        # Downloads are network-bound, so fetch all PDFs at once; embedding then runs one paper at a time.
+        with ThreadPoolExecutor(max_workers=min(4, len(papers))) as pool:
+            futures = [pool.submit(self._read_paper, p) for p in papers]
+            for paper, future in zip(papers, futures, strict=True):
+                try:
+                    pages = future.result()
+                except Exception as exc:
+                    logger.warning("Could not read %s: %s", paper.arxiv_id, exc)
+                    warnings.append(f"Couldn't download the full text of “{paper.title}”, so its abstract was used.")
+                    pages = []
+                chunks = chunk_paper(paper, pages, self.settings.chunk_size, self.settings.chunk_overlap)
+                self.kb.add(paper, chunks)
         return {"warnings": warnings}
 
     def summarize(self, state: ResearchState) -> dict:
@@ -153,7 +160,8 @@ class ResearchPipeline:
                 summary = summarizer.invoke(prompt)
             except Exception as exc:
                 raise_if_fatal(exc)
-                warnings.append(f"Could not summarise {paper.arxiv_id}; using its abstract ({exc}).")
+                logger.warning("Could not summarise %s: %s", paper.arxiv_id, exc)
+                warnings.append(f"Couldn't analyse “{paper.title}” in detail, so its abstract was used.")
                 summary = PaperSummary(arxiv_id=paper.arxiv_id, problem=paper.summary[:400], method="See abstract.",
                                        key_findings=[], limitations="Not assessed.", relevance="")
             summary.arxiv_id = paper.arxiv_id

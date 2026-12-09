@@ -38,7 +38,7 @@ def test_to_latex_unbalanced_dollar():
 
 
 def test_full_pipeline(tmp_path, paper, pdf_bytes, fake_llm, fake_embeddings):
-    settings = Settings(google_api_key="x", data_dir=tmp_path)
+    settings = Settings(groq_api_key="x", data_dir=tmp_path)
     calls = []
 
     def search(query, n):
