@@ -1,35 +1,12 @@
-# Python-generated files
 __pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-
-# Virtual environments
-.venv
+*.py[cod]
+.venv/
 venv/
-env/
-
-# Environment variables
 .env
-.env.local
-
-# IDE files
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Project-specific
-output/
-*.pdf
-*.tex
-*.log
-
-# Streamlit
-.streamlit/
+.docupilot/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.streamlit/secrets.toml

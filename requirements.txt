@@ -1,0 +1,2 @@
+# Installs DocuPilot and its dependencies (used by Streamlit Community Cloud).
+.
