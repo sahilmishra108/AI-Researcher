@@ -31,16 +31,27 @@ SearchFn = Callable[[str, int], list[Paper]]
 def raise_if_fatal(exc: Exception) -> None:
     """Re-raise auth/billing errors with a readable message: retrying or degrading can't fix those."""
     status = getattr(exc, "status_code", None)
-    if status not in (401, 402, 403):
-        return
-    body = getattr(exc, "body", None)
-    detail = body.get("error", body) if isinstance(body, dict) else (body or exc)
-    hint = {
-        401: "The API token is invalid or expired.",
+    hints = {
+        401: "The API key is invalid or expired.",
         402: "The provider account has no credits left (Hugging Face free accounts get a small monthly "
              "allowance). Add credits, or switch provider in the sidebar / DOCUPILOT_PROVIDER.",
-        403: "The token lacks permission. For Hugging Face, enable 'Make calls to Inference Providers'.",
-    }[status]
+        403: "The key lacks permission. For Hugging Face, enable 'Make calls to Inference Providers'.",
+        404: "This provider doesn't serve that model (providers retire models often). Pick another "
+             "model in the sidebar or set the provider's DOCUPILOT_*_CHAT_MODEL.",
+        413: "The request is larger than the provider's per-minute token limit. Review fewer papers, "
+             "or pick a model with higher limits.",
+        429: "The provider's rate limit or daily quota is used up. Wait a minute and retry, review fewer "
+             "papers, or pick another model or provider.",
+    }
+    if status not in hints:
+        return
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    if isinstance(body, dict):  # OpenAI-style {"error": {"message": ...}}
+        body = body.get("message", body)
+    detail = body or exc
+    hint = hints[status]
     raise RuntimeError(f"Model provider error {status}: {str(detail).rstrip('.')}. {hint}") from exc
 
 

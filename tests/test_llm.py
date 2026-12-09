@@ -25,6 +25,14 @@ def test_json_structured_gives_up():
         _json_structured(llm, SearchPlan).invoke("plan")
 
 
+def test_schema_text_is_normalised():
+    from docupilot.schemas import ReportSection
+
+    s = ReportSection(heading="KG‑RAG", body="Para one.\\n\\nPara two with $\\nabla f$ and more.")
+    assert s.heading == "KG-RAG"
+    assert s.body == "Para one.\n\nPara two with $\\nabla f$ and more."
+
+
 def test_billing_errors_are_fatal_and_readable():
     from docupilot.pipeline import raise_if_fatal
 
@@ -44,3 +52,8 @@ def test_settings_pick_key_for_provider():
     assert g.require_api_key() == "g"
     with pytest.raises(RuntimeError, match="HF_TOKEN"):
         Settings(provider="huggingface", hf_token="").require_api_key()
+    q = Settings(provider="groq", groq_api_key="gk")
+    assert q.api_key == "gk" and q.chat_model == q.groq_chat_model
+    assert q.embedding_model == q.hf_embedding_model  # local embeddings
+    with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
+        Settings(provider="groq", groq_api_key="").require_api_key()

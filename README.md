@@ -18,7 +18,7 @@ with the papers, and every answer cites its source.
 
 | | |
 |---|---|
-| 🤗 **Open or hosted models** | Open LLMs (Llama 3.3, Qwen 2.5, Gemma 3) via Hugging Face Inference Providers, or Google Gemini. |
+| 🤗 **Open or hosted models** | Open-weight LLMs (gpt-oss-120b, Qwen3, Llama, Gemma) via Groq's free tier or Hugging Face Inference Providers, or Google Gemini. |
 | 🔎 **Smart arXiv search** | The LLM plans 2-3 complementary queries. Results are interleaved and de-duplicated. If arXiv rate-limits, search falls back to OpenAlex. |
 | 📄 **Full-text PDF parsing** | PDFs are downloaded (and cached), cleaned and split into page-tagged chunks. |
 | 🧠 **RAG knowledge base** | Local `bge-small-en-v1.5` embeddings (or Gemini) plus a vector index. Retrieval can be filtered to a single paper. |
@@ -52,7 +52,7 @@ src/docupilot/
 ├── schemas.py        # Pydantic structured-output schemas
 ├── pipeline.py       # LangGraph research workflow
 ├── latex.py          # safe LaTeX rendering, citations, Tectonic/pdflatex + pure-Python PDF fallback
-├── llm.py            # HF / Gemini model factories, local embeddings, validated JSON output
+├── llm.py            # Groq / HF / Gemini model factories, local embeddings, validated JSON output
 ├── config.py         # env-based settings
 └── cli.py            # `docupilot` command
 app.py                # Streamlit UI
@@ -65,14 +65,15 @@ git clone https://github.com/sahilmishra108/Docupilot.git
 cd Docupilot
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-cp .env.example .env                                 # then set HF_TOKEN or GOOGLE_API_KEY
+cp .env.example .env                                 # then set GROQ_API_KEY (or another provider's key)
 ```
 
 Pick a model provider in `.env` (or in the app's sidebar):
 
 | Provider | What runs where | Key |
 |---|---|---|
-| `huggingface` (default) | Open LLM via [HF Inference Providers](https://huggingface.co/docs/inference-providers); embeddings run locally | [HF token](https://huggingface.co/settings/tokens) with *Inference Providers* permission. Free accounts get a small monthly credit. |
+| `groq` (default) | Open LLM (`openai/gpt-oss-120b`) on Groq's free tier; embeddings run locally | [Groq API key](https://console.groq.com/keys), free with no card |
+| `huggingface` | Open LLM via [HF Inference Providers](https://huggingface.co/docs/inference-providers); embeddings run locally | [HF token](https://huggingface.co/settings/tokens) with *Inference Providers* permission. Free accounts get a small monthly credit. |
 | `gemini` | Gemini chat and embeddings | [Gemini API key](https://aistudio.google.com/apikey) (free tier available) |
 
 ### Web app
@@ -111,7 +112,9 @@ The image includes Tectonic, so PDFs are always LaTeX-typeset.
 
 | Variable | Default |
 |---|---|
-| `DOCUPILOT_PROVIDER` | `huggingface` (or `gemini`) |
+| `DOCUPILOT_PROVIDER` | `groq` (or `huggingface`, `gemini`) |
+| `GROQ_API_KEY` | *(required for the Groq provider)* |
+| `DOCUPILOT_GROQ_CHAT_MODEL` | `openai/gpt-oss-120b` |
 | `HF_TOKEN` | *(required for the Hugging Face provider)* |
 | `DOCUPILOT_HF_CHAT_MODEL` | `meta-llama/Llama-3.3-70B-Instruct` |
 | `DOCUPILOT_HF_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` (local, via FastEmbed) |

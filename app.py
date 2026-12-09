@@ -15,13 +15,24 @@ from docupilot.pipeline import STEP_LABELS, ResearchPipeline
 
 st.set_page_config(page_title="DocuPilot - AI Research Assistant", page_icon="📚", layout="wide")
 
-HF_MODELS = [
-    "meta-llama/Llama-3.3-70B-Instruct",
-    "Qwen/Qwen2.5-72B-Instruct",
-    "google/gemma-3-27b-it",
-    "openai/gpt-oss-20b",
-    "meta-llama/Llama-3.1-8B-Instruct",
-]
+# provider -> (label, model settings field, suggested models, key settings field, key label, where to get a key)
+PROVIDER_UI = {
+    "groq": (
+        "⚡ Groq (free, open models)", "groq_chat_model",
+        ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+        "groq_api_key", "Groq API key", "Free at console.groq.com/keys",
+    ),
+    "huggingface": (
+        "🤗 Hugging Face (open models)", "hf_chat_model",
+        ["meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen2.5-72B-Instruct", "google/gemma-3-27b-it",
+         "meta-llama/Llama-3.1-8B-Instruct"],
+        "hf_token", "Hugging Face token", "From huggingface.co/settings/tokens",
+    ),
+    "gemini": (
+        "Google Gemini", "gemini_chat_model", ["gemini-2.5-flash", "gemini-2.5-pro"],
+        "google_api_key", "Gemini API key", "Free at aistudio.google.com/apikey",
+    ),
+}
 
 EXAMPLES = [
     "Retrieval-augmented generation for question answering",
@@ -42,36 +53,28 @@ def sidebar():
             "Model provider",
             PROVIDERS,
             index=PROVIDERS.index(settings.provider),
-            format_func=lambda p: {"huggingface": "🤗 Hugging Face (open models)", "gemini": "Google Gemini"}[p],
+            format_func=lambda p: PROVIDER_UI[p][0],
         )
-        settings = dataclasses.replace(settings, provider=provider)
-        if provider == "huggingface":
-            model = st.selectbox("Open model", HF_MODELS, index=_index(HF_MODELS, settings.hf_chat_model),
-                                 accept_new_options=True)
-            settings = dataclasses.replace(settings, hf_chat_model=model)
-            key_label, key_help = "Hugging Face token", "Free at huggingface.co/settings/tokens"
-        else:
-            key_label, key_help = "Gemini API key", "Free at aistudio.google.com/apikey"
+        _, model_field, models, key_field, key_label, key_help = PROVIDER_UI[provider]
+        current = getattr(settings, model_field)
+        options = models if current in models else [current, *models]
+        model = st.selectbox("Model", options, index=options.index(current), accept_new_options=True)
+        settings = dataclasses.replace(settings, provider=provider, **{model_field: model})
         if settings.api_key:
             st.success(f"{key_label} loaded from .env")
         else:
             key = st.text_input(key_label, type="password", help=key_help + ". Used only for this browser session.")
-            field = "hf_token" if provider == "huggingface" else "google_api_key"
-            settings = dataclasses.replace(settings, **{field: key.strip()})
-        max_papers = st.slider("Papers to review", 2, 10, 5)
+            settings = dataclasses.replace(settings, **{key_field: key.strip()})
+        max_papers = st.slider("Papers to review", 2, 10, 4 if provider == "groq" else 5)
         engine = find_latex_engine()
         st.caption(f"LaTeX engine: **{engine or 'none (built-in PDF fallback)'}**")
-        if provider == "huggingface":
-            st.caption(f"Embeddings: `{settings.hf_embedding_model}` (runs locally)")
+        local = " (runs locally)" if provider != "gemini" else ""
+        st.caption(f"Embeddings: `{settings.embedding_model}`{local}")
         if st.button("Reset session", use_container_width=True):
             for k in ("pipeline", "pipeline_key", "state", "chat", "uploaded"):
                 st.session_state.pop(k, None)
             st.rerun()
     return settings, max_papers
-
-
-def _index(options: list[str], value: str) -> int:
-    return options.index(value) if value in options else 0
 
 
 def get_pipeline(settings) -> ResearchPipeline:

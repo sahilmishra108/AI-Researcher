@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import TypeVar
 
@@ -17,8 +18,14 @@ from .config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-HF_ROUTER_URL = "https://router.huggingface.co/v1"
 T = TypeVar("T", bound=BaseModel)
+
+# Providers that serve open models behind an OpenAI-compatible API: (base URL, max output tokens, retries).
+# Groq's free tier has tight per-minute token limits, so it gets smaller replies and more patient retries.
+OPENAI_COMPATIBLE = {
+    "groq": ("https://api.groq.com/openai/v1", 3072, 6),
+    "huggingface": ("https://router.huggingface.co/v1", 4096, 3),
+}
 
 
 # ---------------------------------------------------------------- chat models
@@ -27,18 +34,18 @@ T = TypeVar("T", bound=BaseModel)
 def make_chat_model(settings: Settings | None = None) -> BaseChatModel:
     settings = settings or get_settings()
     key = settings.require_api_key()
-    if settings.provider == "huggingface":
+    if settings.provider in OPENAI_COMPATIBLE:
         from langchain_openai import ChatOpenAI
 
-        # The HF router is OpenAI-compatible and serves many open models (Llama, Qwen, Gemma, ...).
+        base_url, max_tokens, retries = OPENAI_COMPATIBLE[settings.provider]
         return ChatOpenAI(
-            model=settings.hf_chat_model,
-            base_url=HF_ROUTER_URL,
+            model=settings.chat_model,
+            base_url=base_url,
             api_key=key,
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=max_tokens,
             timeout=180,
-            max_retries=3,
+            max_retries=retries,
         )
     from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -53,6 +60,8 @@ class LocalEmbeddings(Embeddings):
     """Runs a Hugging Face sentence-embedding model locally on CPU via FastEmbed (ONNX, no PyTorch)."""
 
     def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", cache_dir: str | None = None):
+        # Windows without Developer Mode can't symlink; the HF cache still works, so skip the warning.
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         from fastembed import TextEmbedding
 
         self.model_name = model_name
@@ -67,7 +76,7 @@ class LocalEmbeddings(Embeddings):
 
 def make_embeddings(settings: Settings | None = None) -> Embeddings:
     settings = settings or get_settings()
-    if settings.provider == "huggingface":
+    if settings.provider != "gemini":
         return LocalEmbeddings(settings.hf_embedding_model, cache_dir=str(settings.data_dir / "models"))
     from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
