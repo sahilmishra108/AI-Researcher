@@ -15,8 +15,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 GIT = shutil.which("git") or str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Git/cmd/git.exe")
