@@ -103,8 +103,8 @@ reviews in "Recent".
 
 ### Deploy to Hugging Face Spaces (free)
 
-1. Create a Space at <https://huggingface.co/new-space>: SDK **Docker**, template **Blank**, hardware
-   **CPU basic (free)**.
+1. Create a Space at <https://huggingface.co/new-space> with the free **Gradio** SDK, template
+   **Blank**. (Docker Spaces need a paid plan.)
 2. In the Space's **Settings → Variables and secrets**, add a *secret* named `GROQ_API_KEY`.
 3. Deploy the current commit (Git asks for your Hugging Face username and a *write* token):
 
@@ -112,7 +112,9 @@ reviews in "Recent".
    python deploy/push_to_hf.py <username>/<space-name>
    ```
 
-The build takes about 5–10 minutes. Re-run step 3 to deploy new commits.
+The script adds an `app.py` that starts DocuPilot's own FastAPI server on port 7860 (the Gradio UI is not
+used) and a `requirements.txt` generated from `pyproject.toml`. Without a LaTeX engine on the Space,
+PDFs use the built-in writer; the `.tex` download is unchanged. Re-run step 3 to deploy new commits.
 
 ## API
 

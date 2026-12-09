@@ -1,10 +1,11 @@
-"""Deploy the current commit to a Hugging Face Docker Space.
+"""Deploy the current commit to a Hugging Face Space.
 
     python deploy/push_to_hf.py <username>/<space-name>
 
-The Space's README needs a YAML header (sdk: docker, app_port ...) that would clutter the GitHub
-README, so this pushes a one-off commit that adds it, built in a temporary worktree; your branch is
-not changed. Git asks for your Hugging Face username and a *write* access token the first time.
+Free Spaces use the Gradio SDK, which installs requirements.txt and runs app.py on port 7860. This
+builds a one-off commit in a temporary worktree that adds those two files and the Space's README
+header, and pushes it; your branch is not changed. Git asks for your Hugging Face username and a
+*write* access token the first time.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,7 +41,10 @@ def main() -> None:
         readme = tmp / "README.md"
         header = (ROOT / "deploy" / "hf_space_header.md").read_text(encoding="utf-8")
         readme.write_text(header + readme.read_text(encoding="utf-8"), encoding="utf-8")
-        git("add", "README.md", cwd=tmp)
+        shutil.copy(ROOT / "deploy" / "space_app.py", tmp / "app.py")
+        deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+        (tmp / "requirements.txt").write_text("\n".join(deps) + "\n", encoding="utf-8")
+        git("add", "README.md", "app.py", "requirements.txt", cwd=tmp)
         git("-c", "user.name=DocuPilot deploy", "-c", "user.email=deploy@localhost",
             "commit", "-q", "-m", "Hugging Face Space configuration", cwd=tmp)
         print(f"Pushing to https://huggingface.co/spaces/{space} ...")
