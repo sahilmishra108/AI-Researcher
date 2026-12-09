@@ -106,7 +106,7 @@ reviews in "Recent".
 1. Create a Space at <https://huggingface.co/new-space> with the free **Gradio** SDK, template
    **Blank**. (Docker Spaces need a paid plan.)
 2. In the Space's **Settings → Variables and secrets**, add a *secret* named `GROQ_API_KEY`.
-3. Deploy the current commit (Git asks for your Hugging Face username and a *write* token):
+3. Deploy the current commit (paste a Hugging Face *write* token when asked, or set `HF_TOKEN`):
 
    ```bash
    python deploy/push_to_hf.py <username>/<space-name>
