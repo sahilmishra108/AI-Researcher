@@ -24,3 +24,6 @@ services:
         value: "1"
       - key: DOCUPILOT_MAX_RUNNING
         value: "1"
+      # Stops glibc from keeping a separate memory pool per thread, which otherwise grows past 512 MB.
+      - key: MALLOC_ARENA_MAX
+        value: "2"

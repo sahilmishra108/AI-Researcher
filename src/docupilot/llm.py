@@ -59,7 +59,10 @@ class LocalEmbeddings(Embeddings):
         self.batch_size = batch_size or int(os.environ.get("DOCUPILOT_EMBED_BATCH", "16"))
         threads = threads or int(os.environ.get("DOCUPILOT_EMBED_THREADS", "0")) or None
         self.model_name = model_name
-        self._model = TextEmbedding(model_name=model_name, cache_dir=cache_dir, threads=threads)
+        # Without onnxruntime's memory arena, memory used while embedding is returned afterwards
+        # instead of staying reserved for the life of the process.
+        self._model = TextEmbedding(model_name=model_name, cache_dir=cache_dir, threads=threads,
+                                    enable_cpu_mem_arena=False)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [v.tolist() for v in self._model.embed(texts, batch_size=self.batch_size)]
