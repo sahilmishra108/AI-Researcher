@@ -234,6 +234,12 @@ function initHome() {
     $("#notReady").hidden = false;
     $("#startBtn").disabled = true;
   }
+  if (state.config.public && state.config.limits) {
+    const n = state.config.limits.reviews_per_hour;
+    $("#demoNote").textContent = `Public demonstration: up to ${n} review${n === 1 ? "" : "s"} per visitor per hour. ` +
+      "Reviews are not stored permanently; download the PDF to keep a copy.";
+    $("#demoNote").hidden = false;
+  }
 }
 
 async function startResearch(topic, papers) {

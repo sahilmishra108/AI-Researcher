@@ -7,18 +7,21 @@ including error messages, which are mapped to safe, user-facing text.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -37,6 +40,68 @@ MAX_RUNNING = 2  # concurrent research runs (Groq's free tier is rate-limited)
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 PipelineFactory = Callable[[], ResearchPipeline]
+
+
+# ---- public deployments -------------------------------------------------------------------
+# With DOCUPILOT_PUBLIC=1 (set in the Dockerfile) each visitor gets a usage budget, so a public link
+# can't drain the server's Groq quota, and the "Recent" list shows only the visitor's own reviews.
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Limits:
+    reviews_per_hour: int = 3
+    reviews_per_day_total: int = 40
+    questions_per_hour: int = 40
+    uploads_per_hour: int = 5
+
+    @classmethod
+    def from_env(cls) -> Limits:
+        return cls(
+            reviews_per_hour=_env_int("DOCUPILOT_REVIEWS_PER_HOUR", cls.reviews_per_hour),
+            reviews_per_day_total=_env_int("DOCUPILOT_REVIEWS_PER_DAY", cls.reviews_per_day_total),
+            questions_per_hour=_env_int("DOCUPILOT_QUESTIONS_PER_HOUR", cls.questions_per_hour),
+            uploads_per_hour=_env_int("DOCUPILOT_UPLOADS_PER_HOUR", cls.uploads_per_hour),
+        )
+
+
+class RateLimiter:
+    """Sliding-window counters, kept in memory (one server process)."""
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self._hits: dict[tuple[str, str], deque[float]] = {}
+        self._lock = threading.Lock()
+        self._clock = clock
+
+    def hit(self, action: str, key: str, limit: int, window: float) -> bool:
+        """Record one use; False (and nothing recorded) if the limit is already reached."""
+        now = self._clock()
+        with self._lock:
+            hits = self._hits.setdefault((action, key), deque())
+            while hits and hits[0] <= now - window:
+                hits.popleft()
+            if len(hits) >= limit:
+                return False
+            hits.append(now)
+            return True
+
+
+def is_public() -> bool:
+    return os.environ.get("DOCUPILOT_PUBLIC", "").lower() in ("1", "true", "yes")
+
+
+def visitor_id(request: Request) -> str:
+    """The visitor's address. Behind a hosting proxy (Hugging Face, Render, ...) it is the first
+    X-Forwarded-For entry; the daily total cap still bounds usage if that header is forged."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "")
+    return hashlib.sha256(ip.encode()).hexdigest()[:16]  # never keep raw IPs
 
 
 class ResearchRequest(BaseModel):
@@ -60,6 +125,7 @@ class Job:
     topic: str
     max_papers: int
     pipeline: ResearchPipeline
+    owner: str = ""  # hashed visitor id (public mode)
     status: str = "queued"  # queued | running | done | error
     error: str | None = None
     created: float = field(default_factory=time.time)
@@ -166,10 +232,20 @@ def default_pipeline_factory() -> PipelineFactory:
     return factory
 
 
-def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
+def create_app(pipeline_factory: PipelineFactory | None = None, public: bool | None = None,
+               limits: Limits | None = None) -> FastAPI:
     factory = pipeline_factory or default_pipeline_factory()
+    public = is_public() if public is None else public
+    limits = limits or Limits.from_env()
+    limiter = RateLimiter()
     jobs: dict[str, Job] = {}
     jobs_lock = threading.Lock()
+
+    def check_limit(action: str, request: Request, limit: int, message: str) -> str:
+        who = visitor_id(request)
+        if public and not limiter.hit(action, who, limit, 3600):
+            raise HTTPException(429, message)
+        return who
 
     app = FastAPI(title="DocuPilot", version=__version__, docs_url="/api/docs", redoc_url=None)
 
@@ -203,28 +279,38 @@ def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
         return {
             "version": __version__,
             "ready": bool(get_settings().groq_api_key),
+            "public": public,
+            "limits": {"reviews_per_hour": limits.reviews_per_hour} if public else None,
             "papers": {"min": MIN_PAPERS, "max": MAX_PAPERS, "default": DEFAULT_PAPERS},
             "steps": [{"id": k, "label": v} for k, v in STEP_LABELS.items()],
         }
 
     @app.get("/api/jobs")
-    def list_jobs() -> list[dict]:
-        recent = sorted(jobs.values(), key=lambda j: j.created, reverse=True)
+    def list_jobs(request: Request) -> list[dict]:
+        mine = visitor_id(request)
+        recent = sorted((j for j in jobs.values() if not public or j.owner == mine),
+                        key=lambda j: j.created, reverse=True)
         return [{"id": j.id, "topic": j.topic, "status": j.status, "created": j.created,
                  "papers": len(j.state.get("papers", []))} for j in recent]
 
     @app.post("/api/jobs", status_code=201)
-    def create_job(req: ResearchRequest) -> dict:
+    def create_job(req: ResearchRequest, request: Request) -> dict:
         topic = " ".join(req.topic.split())
         with jobs_lock:
             if sum(j.status in ("queued", "running") for j in jobs.values()) >= MAX_RUNNING:
                 raise HTTPException(429, "Two reviews are already running. Please wait for one to finish.")
+            owner = check_limit("review", request, limits.reviews_per_hour,
+                                f"This demo allows {limits.reviews_per_hour} reviews per hour per visitor. "
+                                "Please try again later.")
+            if public and not limiter.hit("review-total", "all", limits.reviews_per_day_total, 86400):
+                raise HTTPException(429, "This demo has reached its daily limit of reviews. Please try again tomorrow.")
             try:
                 pipeline = factory()
             except RuntimeError as exc:
                 logger.error("Cannot start research: %s", exc)
                 raise HTTPException(503, "The server isn't configured with an AI service key yet.") from exc
-            job = Job(id=uuid.uuid4().hex[:12], topic=topic, max_papers=req.max_papers, pipeline=pipeline)
+            job = Job(id=uuid.uuid4().hex[:12], topic=topic, max_papers=req.max_papers, pipeline=pipeline,
+                      owner=owner)
             jobs[job.id] = job
             finished = sorted((j for j in jobs.values() if j.status in ("done", "error")), key=lambda j: j.created)
             for old in finished[: max(0, len(finished) - MAX_JOBS)]:
@@ -259,10 +345,12 @@ def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/api/jobs/{job_id}/ask")
-    def ask(job_id: str, req: AskRequest) -> dict:
+    def ask(job_id: str, req: AskRequest, request: Request) -> dict:
         job = get_job(job_id)
         if job.status != "done":
             raise HTTPException(409, "The review is still being generated.")
+        check_limit("ask", request, limits.questions_per_hour,
+                    "You've reached this demo's limit of questions per hour. Please try again later.")
         with job.lock:
             try:
                 history = [t.model_dump() for t in req.history]
@@ -288,10 +376,12 @@ def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
         return {"answer": answer.text, "sources": sources, "grounded": answer.grounded}
 
     @app.post("/api/jobs/{job_id}/documents", status_code=201)
-    def upload(job_id: str, file: UploadFile = File(...)) -> dict:  # noqa: B008
+    def upload(job_id: str, request: Request, file: UploadFile = File(...)) -> dict:  # noqa: B008
         job = get_job(job_id)
         if job.status != "done":
             raise HTTPException(409, "Wait for the review to finish before adding documents.")
+        check_limit("upload", request, limits.uploads_per_hour,
+                    "You've reached this demo's limit of PDF uploads per hour. Please try again later.")
         data = file.file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "PDFs up to 25 MB are supported.")
@@ -337,4 +427,6 @@ def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(), host=host, port=port, log_level="info")
+    # proxy_headers lets uvicorn honour X-Forwarded-Proto behind a hosting proxy.
+    uvicorn.run(create_app(), host=host, port=port, log_level="info", proxy_headers=True,
+                forwarded_allow_ips="*")

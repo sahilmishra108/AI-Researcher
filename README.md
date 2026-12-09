@@ -93,11 +93,26 @@ PATH, the report is typeset with LaTeX. Otherwise DocuPilot renders a clean PDF 
 
 ```bash
 docker build -t docupilot .
-docker run -p 8000:8000 --env-file .env docupilot
+docker run -p 7860:7860 --env-file .env docupilot
 ```
 
-The image includes Tectonic, so PDFs are always LaTeX-typeset. The key is passed in at runtime and is
-never baked into the image.
+The image includes Tectonic, so PDFs are always LaTeX-typeset, and the embedding model and LaTeX packages
+are downloaded at build time. The key is passed in at runtime and is never baked into the image. The image
+runs in **public mode** (`DOCUPILOT_PUBLIC=1`): each visitor gets a usage budget and sees only their own
+reviews in "Recent".
+
+### Deploy to Hugging Face Spaces (free)
+
+1. Create a Space at <https://huggingface.co/new-space>: SDK **Docker**, template **Blank**, hardware
+   **CPU basic (free)**.
+2. In the Space's **Settings → Variables and secrets**, add a *secret* named `GROQ_API_KEY`.
+3. Deploy the current commit (Git asks for your Hugging Face username and a *write* token):
+
+   ```bash
+   python deploy/push_to_hf.py <username>/<space-name>
+   ```
+
+The build takes about 5–10 minutes. Re-run step 3 to deploy new commits.
 
 ## API
 
@@ -121,6 +136,9 @@ Interactive docs are at `/api/docs` while the server is running.
 | `DOCUPILOT_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` (runs locally) |
 | `DOCUPILOT_MAX_PAGES` | `20` pages read per paper |
 | `DOCUPILOT_DATA_DIR` | `.docupilot` (PDF, search and model caches) |
+| `DOCUPILOT_PUBLIC` | off locally, on in Docker: per-visitor limits and private "Recent" lists |
+| `DOCUPILOT_REVIEWS_PER_HOUR` · `_PER_DAY` | `3` per visitor · `40` in total (public mode) |
+| `DOCUPILOT_QUESTIONS_PER_HOUR` · `DOCUPILOT_UPLOADS_PER_HOUR` | `40` · `5` per visitor (public mode) |
 
 ## Testing
 

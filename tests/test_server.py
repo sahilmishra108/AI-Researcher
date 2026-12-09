@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from docupilot.config import Settings
 from docupilot.pipeline import ResearchPipeline
-from docupilot.server import create_app
+from docupilot.server import Limits, RateLimiter, create_app
 
 
 @pytest.fixture
@@ -74,6 +74,43 @@ def test_validation_and_errors(client):
     job = wait_for(client, client.post("/api/jobs", json={"topic": "transformers"}).json()["id"])
     bad = client.post(f"/api/jobs/{job['id']}/documents", files={"file": ("a.pdf", b"not a pdf", "application/pdf")})
     assert bad.status_code == 415
+
+
+def test_public_mode_limits_and_isolates_visitors(tmp_path, paper, pdf_bytes, fake_llm, fake_embeddings):
+    def factory():
+        return ResearchPipeline(fake_llm, fake_embeddings, Settings(groq_api_key="k", data_dir=tmp_path),
+                                search_fn=lambda q, n: [paper], pdf_fetcher=lambda p: pdf_bytes)
+
+    limits = Limits(reviews_per_hour=1, reviews_per_day_total=2, questions_per_hour=1)
+    client = TestClient(create_app(factory, public=True, limits=limits))
+    alice, bob, carol = ({"X-Forwarded-For": ip} for ip in ("1.1.1.1", "2.2.2.2", "3.3.3.3"))
+
+    job = wait_for(client, client.post("/api/jobs", json={"topic": "transformers"}, headers=alice).json()["id"])
+    again = client.post("/api/jobs", json={"topic": "transformers"}, headers=alice)
+    assert again.status_code == 429 and "per hour" in again.json()["detail"]
+
+    # Visitors only see their own reviews in the Recent list, but a shared link still opens.
+    assert [j["id"] for j in client.get("/api/jobs", headers=alice).json()] == [job["id"]]
+    assert client.get("/api/jobs", headers=bob).json() == []
+    assert client.get(f"/api/jobs/{job['id']}", headers=bob).status_code == 200
+
+    ask = {"question": "What does it use?"}
+    assert client.post(f"/api/jobs/{job['id']}/ask", json=ask, headers=alice).status_code == 200
+    assert client.post(f"/api/jobs/{job['id']}/ask", json=ask, headers=alice).status_code == 429
+
+    wait_for(client, client.post("/api/jobs", json={"topic": "transformers"}, headers=bob).json()["id"])
+    daily = client.post("/api/jobs", json={"topic": "transformers"}, headers=carol)
+    assert daily.status_code == 429 and "daily" in daily.json()["detail"]
+    assert client.get("/api/config").json()["public"] is True
+
+
+def test_rate_limiter_window():
+    now = [0.0]
+    limiter = RateLimiter(clock=lambda: now[0])
+    assert limiter.hit("a", "x", 2, 60) and limiter.hit("a", "x", 2, 60)
+    assert not limiter.hit("a", "x", 2, 60)
+    now[0] = 61
+    assert limiter.hit("a", "x", 2, 60)
 
 
 def test_missing_key_is_reported_without_details(tmp_path):
