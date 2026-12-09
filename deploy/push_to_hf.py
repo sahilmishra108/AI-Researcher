@@ -4,12 +4,13 @@
 
 Free Spaces use the Gradio SDK, which installs requirements.txt and runs app.py on port 7860. This
 builds a one-off commit in a temporary worktree that adds those two files and the Space's README
-header, and pushes it; your branch is not changed. Git asks for your Hugging Face username and a
-*write* access token the first time.
+header, and pushes it; your branch is not changed. It asks for a Hugging Face *write* access token
+(or reads HF_TOKEN) and uses it for this push only.
 """
 
 from __future__ import annotations
 
+import getpass
 import os
 import shutil
 import subprocess
@@ -34,6 +35,15 @@ def main() -> None:
     space = sys.argv[1]
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("Commit your changes first: only committed files are deployed.")
+    token = os.environ.get("HF_TOKEN") or getpass.getpass(
+        "Paste your Hugging Face WRITE token (input is hidden), then press Enter: ").strip()
+    if not token.startswith("hf_"):
+        sys.exit("That doesn't look like a Hugging Face token (they start with hf_).")
+    # Hand the token to this one git command through its environment: it is not stored in any git
+    # config or credential manager, and does not appear on the command line.
+    push_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "http.extraHeader", "GIT_CONFIG_VALUE_1": f"Authorization: Bearer {token}"}
 
     tmp = Path(tempfile.mkdtemp(prefix="docupilot-space-"))
     shutil.rmtree(tmp)
@@ -49,8 +59,10 @@ def main() -> None:
         git("-c", "user.name=DocuPilot deploy", "-c", "user.email=deploy@localhost",
             "commit", "-q", "-m", "Hugging Face Space configuration", cwd=tmp)
         print(f"Pushing to https://huggingface.co/spaces/{space} ...")
-        subprocess.run([GIT, "push", "--force", f"https://huggingface.co/spaces/{space}", "HEAD:main"],
-                       cwd=tmp, check=True)
+        result = subprocess.run([GIT, "push", "--force", f"https://huggingface.co/spaces/{space}", "HEAD:main"],
+                                cwd=tmp, env=push_env)
+        if result.returncode:
+            sys.exit("\nPush failed. Check that the token has WRITE access and the Space exists.")
     finally:
         git("worktree", "remove", "--force", str(tmp))
     user, name = space.split("/")
