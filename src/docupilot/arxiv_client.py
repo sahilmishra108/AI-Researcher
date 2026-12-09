@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import requests
 
@@ -16,7 +19,9 @@ ARXIV_API = "https://export.arxiv.org/api/query"
 _NS = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 _USER_AGENT = "DocuPilot/1.0 (research assistant)"
 _MIN_INTERVAL = 3.0
+_BLOCK_SECONDS = 300.0
 _last_request = 0.0
+_blocked_until = 0.0
 
 
 @dataclass
@@ -95,13 +100,16 @@ def search_arxiv(
     query: str,
     max_results: int = 5,
     sort_by: str = "relevance",
-    timeout: float = 30.0,
-    retries: int = 3,
+    timeout: float = 15.0,
+    retries: int = 2,
 ) -> list[Paper]:
     """Search arXiv. ``sort_by`` is ``relevance``, ``submittedDate`` or ``lastUpdatedDate``."""
+    global _last_request, _blocked_until
     query = " ".join(query.split())
     if not query:
         raise ValueError("Search query must not be empty.")
+    if time.monotonic() < _blocked_until:
+        raise RuntimeError("arXiv API is rate-limiting this connection; skipping it for now.")
     params = {
         "search_query": build_query(query),
         "start": 0,
@@ -109,7 +117,6 @@ def search_arxiv(
         "sortBy": sort_by,
         "sortOrder": "descending",
     }
-    global _last_request
     last_error: Exception | None = None
     for attempt in range(1, retries + 1):
         # arXiv asks API clients to leave ~3 s between requests.
@@ -128,6 +135,92 @@ def search_arxiv(
             logger.warning("arXiv request failed (attempt %d/%d): %s", attempt, retries, exc)
             rate_limited = isinstance(exc, requests.HTTPError) and exc.response is not None \
                 and exc.response.status_code in (429, 503)
+            if rate_limited:
+                # Waiting it out takes minutes; back off arXiv and let the caller use the fallback index.
+                _blocked_until = time.monotonic() + _BLOCK_SECONDS
+                break
             if attempt < retries:
-                time.sleep(10 * attempt if rate_limited else 2**attempt)
-    raise RuntimeError(f"arXiv search failed after {retries} attempts: {last_error}")
+                time.sleep(2**attempt)
+    raise RuntimeError(f"arXiv search failed: {last_error}")
+
+
+# ---------------------------------------------------------------- OpenAlex fallback
+
+OPENALEX_API = "https://api.openalex.org/works"
+_ARXIV_ABS_RE = re.compile(r"arxiv\.org/abs/([^\s?#]+)")
+
+
+def _openalex_abstract(inverted: dict | None) -> str:
+    if not inverted:
+        return ""
+    words = sorted((pos, word) for word, positions in inverted.items() for pos in positions)
+    return " ".join(word for _, word in words)
+
+
+def parse_openalex(results: list[dict]) -> list[Paper]:
+    """Convert OpenAlex works to :class:`Paper`, keeping only works that have an arXiv copy."""
+    papers: list[Paper] = []
+    for work in results:
+        arxiv_id = ""
+        for loc in work.get("locations") or []:
+            m = _ARXIV_ABS_RE.search(loc.get("landing_page_url") or "")
+            if m:
+                arxiv_id = m.group(1)
+                break
+        if not arxiv_id or not work.get("title"):
+            continue
+        papers.append(
+            Paper(
+                arxiv_id=arxiv_id,
+                title=" ".join(work["title"].split()),
+                summary=_openalex_abstract(work.get("abstract_inverted_index")),
+                authors=[a["author"]["display_name"] for a in work.get("authorships") or [] if a.get("author")],
+                published=work.get("publication_date") or "",
+                categories=[],
+                pdf_url=f"https://arxiv.org/pdf/{arxiv_id}",
+                abs_url=f"https://arxiv.org/abs/{arxiv_id}",
+            )
+        )
+    return papers
+
+
+def search_openalex(query: str, max_results: int = 5, timeout: float = 20.0) -> list[Paper]:
+    """Search the OpenAlex index (no key needed) for arXiv papers."""
+    resp = requests.get(
+        OPENALEX_API,
+        params={
+            "search": query,
+            "filter": "has_abstract:true",
+            "per_page": 50,
+            "select": "title,publication_date,authorships,locations,abstract_inverted_index",
+        },
+        timeout=timeout,
+        headers={"User-Agent": _USER_AGENT},
+    )
+    resp.raise_for_status()
+    papers = parse_openalex(resp.json().get("results", []))[:max_results]
+    logger.info("OpenAlex returned %d arXiv papers for %r", len(papers), query)
+    return papers
+
+
+# ---------------------------------------------------------------- combined search with cache
+
+
+def search_papers(query: str, max_results: int = 5, cache_dir: Path | None = None) -> list[Paper]:
+    """Search arXiv, falling back to OpenAlex if arXiv is rate-limited or down. Results are cached on disk."""
+    query = " ".join(query.split())
+    cache_file = None
+    if cache_dir is not None:
+        digest = hashlib.sha1(f"{query.lower()}|{max_results}".encode()).hexdigest()[:16]
+        cache_file = cache_dir / f"{digest}.json"
+        if cache_file.exists():
+            return [Paper(**p) for p in json.loads(cache_file.read_text(encoding="utf-8"))]
+    try:
+        papers = search_arxiv(query, max_results=max_results)
+    except RuntimeError as exc:
+        logger.warning("%s Falling back to OpenAlex.", exc)
+        papers = search_openalex(query, max_results=max_results)
+    if cache_file is not None and papers:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps([p.to_dict() for p in papers]), encoding="utf-8")
+    return papers

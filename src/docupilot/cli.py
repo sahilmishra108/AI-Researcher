@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from .arxiv_client import search_arxiv
+from .arxiv_client import search_papers
 from .config import get_settings
 from .pipeline import STEP_LABELS, ResearchPipeline
 
@@ -18,7 +18,8 @@ def _slug(text: str) -> str:
 
 
 def cmd_search(args: argparse.Namespace) -> int:
-    for i, p in enumerate(search_arxiv(args.query, max_results=args.max), start=1):
+    papers = search_papers(args.query, max_results=args.max, cache_dir=get_settings().data_dir / "search_cache")
+    for i, p in enumerate(papers, start=1):
         print(f"{i}. {p.title} ({p.year})\n   {', '.join(p.authors[:3])}\n   {p.abs_url}\n")
     return 0
 

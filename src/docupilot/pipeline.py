@@ -15,7 +15,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 
-from .arxiv_client import Paper, search_arxiv
+from .arxiv_client import Paper, search_papers
 from .config import Settings, get_settings
 from .latex import compile_latex, render_fallback_pdf, render_latex
 from .pdf_loader import chunk_paper, download_pdf, extract_pages
@@ -52,7 +52,9 @@ class ResearchPipeline:
         self.llm = llm
         self.settings = settings or get_settings()
         self.kb = KnowledgeBase(embeddings)
-        self.search_fn = search_fn or (lambda q, n: search_arxiv(q, max_results=n))
+        self.search_fn = search_fn or (
+            lambda q, n: search_papers(q, max_results=n, cache_dir=self.settings.data_dir / "search_cache")
+        )
         self.pdf_fetcher = pdf_fetcher or (lambda p: download_pdf(p, self.settings.pdf_cache_dir))
         self.graph = self._build_graph()
 
