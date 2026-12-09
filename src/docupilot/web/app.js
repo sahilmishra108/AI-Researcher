@@ -20,7 +20,6 @@ const BRACKET_RE = /\[([^\[\]]{1,160})\]/g;
 const KEY_RE = /[A-Za-z][A-Za-z0-9_:\-]*\d{4}[A-Za-z0-9_:\-]*|local-[\w-]+/g;
 const ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>';
 const ICON_X = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-const ICON_BOT = '<svg viewBox="0 0 24 24"><path d="M6 4h9a4 4 0 0 1 4 4v12H10a4 4 0 0 1-4-4z"/><path d="M10 10h5M10 14h3"/></svg>';
 
 const state = {
   config: null,
@@ -178,7 +177,7 @@ async function route() {
   const id = currentJobId();
   if (!id) {
     state.job = null;
-    document.title = "DocuPilot · AI literature reviews";
+    document.title = "DocuPilot · Literature Review Assistant";
     show("home");
     $("#topic").focus();
     return;
@@ -215,8 +214,9 @@ function initHome() {
   }));
   updateStepper();
 
-  $("#examples").innerHTML = EXAMPLES.map((e) => `<button type="button" class="chip">${escapeHtml(e)}</button>`).join("");
-  $$("#examples .chip").forEach((chip) => chip.addEventListener("click", () => {
+  $("#examples").innerHTML = `<span class="suggest-label">Examples</span>` +
+    EXAMPLES.map((e) => `<button type="button" class="suggest">${escapeHtml(e)}</button>`).join("");
+  $$("#examples .suggest").forEach((chip) => chip.addEventListener("click", () => {
     $("#topic").value = chip.textContent;
     $("#topic").focus();
   }));
@@ -389,7 +389,7 @@ function paperCard(p, uploaded = false) {
   return `
     <article class="paper-card">
       <header>
-        <span class="paper-num">${uploaded ? "PDF" : p.number}</span>
+        <span class="paper-num">${uploaded ? "PDF" : `[${p.number}]`}</span>
         <div>
           <h3>${p.url ? `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener">${escapeHtml(p.title)}</a>` : escapeHtml(p.title)}
             ${uploaded ? '<span class="tag">Your upload</span>' : ""}</h3>
@@ -433,39 +433,55 @@ function renderChat() {
   const log = $("#chatLog");
   const cites = state.job ? citationIndex(state.job) : new Map();
   if (!state.chat.length && !state.asking) {
-    log.innerHTML = `<div class="chat-empty"><h3>Ask the papers anything</h3>
-      <p>DocuPilot retrieves the most relevant passages and answers with citations.</p></div>`;
+    log.innerHTML = `<div class="chat-empty"><h3>Consult the papers</h3>
+      <p>Questions are answered from the full text of the papers in this review, with page-level citations.
+      Follow-up questions keep the context of the conversation.</p></div>`;
   } else {
+    let n = 0;
     log.innerHTML = state.chat.map((m) => {
-      if (m.role === "user") return `<div class="msg user"><div class="bubble">${escapeHtml(m.text)}</div></div>`;
-      if (m.role === "system") return `<div class="msg system"><div class="bubble">${escapeHtml(m.text)}</div></div>`;
-      if (m.role === "error") return `<div class="msg error"><div class="bubble">${escapeHtml(m.text)}</div></div>`;
+      if (m.role === "user") {
+        n += 1;
+        return `<div class="qa-q"><span class="qa-label">Q${n}</span><p>${escapeHtml(m.text)}</p></div>`;
+      }
+      if (m.role === "system") return `<div class="qa-note">${escapeHtml(m.text)}</div>`;
+      if (m.role === "error") return `<div class="qa-note error">${escapeHtml(m.text)}</div>`;
       const sources = (m.sources || []).map((s) => {
         const p = cites.get(s.cite_key);
-        const label = p && p.number ? `[${p.number}]` : "PDF";
-        const body = `<b>${label}</b><span>${escapeHtml(s.title)}</span>${s.page ? ` · p.${s.page}` : ""}`;
-        return s.url
-          ? `<a class="source" href="${escapeHtml(s.url)}" target="_blank" rel="noopener" title="${escapeHtml(s.snippet)}">${body}</a>`
-          : `<span class="source" title="${escapeHtml(s.snippet)}">${body}</span>`;
+        const label = p && p.number ? `[${p.number}]` : "[PDF]";
+        const title = s.url
+          ? `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener">${escapeHtml(s.title)}</a>`
+          : escapeHtml(s.title);
+        return `<li title="${escapeHtml(s.snippet)}"><span class="src-num">${label}</span>
+          <span>${title}${s.page ? `, p. ${s.page}` : ""}</span></li>`;
       }).join("");
-      return `<div class="msg bot"><span class="avatar">${ICON_BOT}</span><div class="bubble">
-        ${renderBlocks(m.text, cites)}${sources ? `<div class="sources">${sources}</div>` : ""}</div></div>`;
+      const scope = m.grounded === false
+        ? `<p class="qa-scope">Not answered from the papers in this review.</p>` : "";
+      return `<div class="qa-a"><span class="qa-label">Answer</span><div class="qa-body">
+        ${scope}${renderBlocks(m.text, cites)}
+        ${sources ? `<div class="qa-sources"><h4>Sources consulted</h4><ol>${sources}</ol></div>` : ""}</div></div>`;
     }).join("");
     if (state.asking) {
       log.insertAdjacentHTML("beforeend",
-        `<div class="msg bot"><span class="avatar">${ICON_BOT}</span><div class="bubble"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
+        `<div class="qa-a"><span class="qa-label">Answer</span><div class="qa-body"><span class="typing">Consulting the papers<i></i><i></i><i></i></span></div></div>`);
     }
   }
   const asked = new Set(state.chat.filter((m) => m.role === "user").map((m) => m.text));
   const suggestions = SUGGESTED_QUESTIONS.filter((q) => !asked.has(q)).slice(0, state.chat.length ? 2 : 4);
-  $("#suggestions").innerHTML = suggestions.map((q) => `<button type="button" class="chip">${escapeHtml(q)}</button>`).join("");
-  $$("#suggestions .chip").forEach((c) => c.addEventListener("click", () => ask(c.textContent)));
+  $("#suggestions").innerHTML = suggestions.length
+    ? `<span class="suggest-label">Suggested</span>` +
+      suggestions.map((q) => `<button type="button" class="suggest">${escapeHtml(q)}</button>`).join("")
+    : "";
+  $$("#suggestions .suggest").forEach((c) => c.addEventListener("click", () => ask(c.textContent)));
   $("#askBtn").disabled = state.asking;
 }
 
 async function ask(question) {
   question = question.trim();
   if (!question || state.asking || !state.job) return;
+  const history = state.chat
+    .filter((m) => m.role === "user" || m.role === "bot")
+    .slice(-6)
+    .map((m) => ({ role: m.role === "bot" ? "assistant" : "user", text: m.text.slice(0, 4000) }));
   state.chat.push({ role: "user", text: question });
   state.asking = true;
   $("#question").value = "";
@@ -473,8 +489,8 @@ async function ask(question) {
   renderChat();
   scrollChat();
   try {
-    const res = await api(`/api/jobs/${state.job.id}/ask`, { method: "POST", body: JSON.stringify({ question }) });
-    state.chat.push({ role: "bot", text: res.answer, sources: res.sources });
+    const res = await api(`/api/jobs/${state.job.id}/ask`, { method: "POST", body: JSON.stringify({ question, history }) });
+    state.chat.push({ role: "bot", text: res.answer, sources: res.sources, grounded: res.grounded });
   } catch (err) {
     state.chat.push({ role: "error", text: err.message });
   } finally {

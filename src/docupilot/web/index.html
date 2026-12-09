@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DocuPilot · AI literature reviews</title>
+  <title>DocuPilot · Literature Review Assistant</title>
   <meta name="description" content="Turn a research question into a cited literature review: arXiv search, full-text reading and a LaTeX report.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f54eb'/%3E%3Cpath d='M9 8h9a5 5 0 0 1 5 5v11H14a5 5 0 0 1-5-5z' fill='white'/%3E%3Cpath d='M13 14h6M13 18h4' stroke='%232f54eb' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="/static/logo-mark.svg">
   <link rel="stylesheet" href="/static/styles.css">
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" data-home>
-      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" class="brand-bg"/><path d="M9 8h9a5 5 0 0 1 5 5v11H14a5 5 0 0 1-5-5z" fill="#fff"/><path d="M13 14h6M13 18h4" class="brand-lines" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>DocuPilot</span>
+    <a class="brand" href="/" data-home aria-label="DocuPilot home">
+      <img src="/static/logo-mark.svg" alt="" width="34" height="34">
+      <span class="brand-text"><span class="brand-name">DocuPilot</span><span class="brand-sub">Literature Review Assistant</span></span>
     </a>
     <nav class="topnav">
       <div class="menu-wrap">
@@ -34,25 +34,25 @@
     <!-- Home -->
     <section id="view-home" class="view home">
       <div class="hero">
-        <p class="eyebrow">AI research assistant</p>
-        <h1>From a research question to a <em>cited literature review</em>.</h1>
-        <p class="lede">DocuPilot finds papers on arXiv, reads the full text and writes a structured review with
-          citations, ready as a PDF and LaTeX. Then you can question the papers directly.</p>
+        <p class="eyebrow">Systematic literature review</p>
+        <h1>Prepare a cited literature review from a single research question</h1>
+        <p class="lede">DocuPilot identifies relevant papers on arXiv, reads their full text and prepares a structured
+          review in which every claim is attributed to its source. The review is provided as PDF and LaTeX,
+          and the papers remain available for further questions.</p>
       </div>
 
       <form id="researchForm" class="search-card" autocomplete="off">
-        <label for="topic" class="sr-only">Research topic</label>
+        <label for="topic" class="field-label">Research question or topic</label>
         <textarea id="topic" rows="2" maxlength="200" placeholder="e.g. Retrieval-augmented generation for medical question answering" required></textarea>
         <div class="search-row">
           <div class="stepper" role="group" aria-label="Number of papers">
-            <span class="stepper-label">Papers</span>
+            <span class="stepper-label">Papers to review</span>
             <button type="button" class="stepper-btn" data-step="-1" aria-label="Fewer papers">&minus;</button>
             <output id="paperCount">4</output>
             <button type="button" class="stepper-btn" data-step="1" aria-label="More papers">+</button>
           </div>
           <button type="submit" class="btn primary lg" id="startBtn">
-            Start review
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            Prepare review
           </button>
         </div>
       </form>
@@ -62,30 +62,33 @@
         The server isn't configured with an AI service key yet. See the setup section of the README.
       </div>
 
-      <div class="how">
-        <div class="how-card">
-          <span class="how-num">1</span>
-          <h3>Search</h3>
-          <p>Plans several search queries and picks the most relevant arXiv papers.</p>
+      <section class="how" aria-labelledby="methodHeading">
+        <h2 id="methodHeading" class="section-title">Methodology</h2>
+        <div class="how-grid">
+          <div class="how-card">
+            <span class="how-num">I</span>
+            <h3>Identification</h3>
+            <p>Several search queries are derived from the question and the most relevant arXiv papers are selected.</p>
+          </div>
+          <div class="how-card">
+            <span class="how-num">II</span>
+            <h3>Full-text analysis</h3>
+            <p>Each paper is downloaded and its full text indexed for hybrid keyword and semantic retrieval.</p>
+          </div>
+          <div class="how-card">
+            <span class="how-num">III</span>
+            <h3>Synthesis</h3>
+            <p>Every paper is summarised from its own text; the review then compares them and cites each claim.</p>
+          </div>
         </div>
-        <div class="how-card">
-          <span class="how-num">2</span>
-          <h3>Read</h3>
-          <p>Downloads each PDF and indexes the full text for retrieval.</p>
-        </div>
-        <div class="how-card">
-          <span class="how-num">3</span>
-          <h3>Write</h3>
-          <p>Summarises every paper from its own text, then writes a review that compares them and cites each claim.</p>
-        </div>
-      </div>
+      </section>
     </section>
 
     <!-- Running -->
     <section id="view-run" class="view run" hidden>
-      <p class="eyebrow">Researching</p>
+      <p class="eyebrow">Review in preparation</p>
       <h1 id="runTopic" class="run-topic"></h1>
-      <p class="muted"><span id="runTimer">0:00</span> elapsed · usually 1–3 minutes</p>
+      <p class="muted">Elapsed <span id="runTimer">0:00</span> · typically two to four minutes</p>
       <ol id="timeline" class="timeline"></ol>
       <div id="runPapers" class="run-papers" hidden>
         <h3>Papers selected</h3>
@@ -130,7 +133,7 @@
       <div class="tabs" role="tablist">
         <button role="tab" class="tab" data-tab="report" aria-selected="true">Report</button>
         <button role="tab" class="tab" data-tab="papers" aria-selected="false">Papers <span class="count" id="paperTabCount"></span></button>
-        <button role="tab" class="tab" data-tab="ask" aria-selected="false">Ask the papers</button>
+        <button role="tab" class="tab" data-tab="ask" aria-selected="false">Questions</button>
       </div>
 
       <div id="tab-report" class="tabpanel" role="tabpanel">
@@ -152,19 +155,22 @@
               <span class="sr-only">Add a PDF</span>
             </label>
             <label for="question" class="sr-only">Question</label>
-            <textarea id="question" rows="1" maxlength="1000" placeholder="Ask a question about these papers…"></textarea>
-            <button type="submit" class="icon-btn send" id="askBtn" aria-label="Send">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-            </button>
+            <textarea id="question" rows="1" maxlength="1000" placeholder="Enter a question about the reviewed papers"></textarea>
+            <button type="submit" class="btn primary" id="askBtn">Submit</button>
           </form>
-          <p class="hint">Answers use only the papers in this review and any PDFs you add, with page-level sources.</p>
+          <p class="hint">Answers are drawn from the reviewed papers and any PDFs you add, with page-level sources.
+            Anything outside them is labelled as general background.</p>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    DocuPilot · open-source research assistant · <a href="https://github.com/sahilmishra108/Docupilot" target="_blank" rel="noopener">GitHub</a>
+    <div class="footer-inner">
+      <span class="footer-brand"><img src="/static/logo-mark.svg" alt="" width="20" height="20"> DocuPilot</span>
+      <span>Sources: arXiv and OpenAlex. Generated reviews should be verified against the cited papers.</span>
+      <a href="https://github.com/sahilmishra108/Docupilot" target="_blank" rel="noopener">Source code</a>
+    </div>
   </footer>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>

@@ -28,7 +28,9 @@ _LATEX_SPECIALS = {
     "^": r"\textasciicircum{}",
 }
 _SPECIAL_RE = re.compile("|".join(re.escape(c) for c in _LATEX_SPECIALS))
-_CITE_RE = re.compile(r"\[([A-Za-z0-9_:\-]+(?:\s*[,;]\s*[A-Za-z0-9_:\-]+)*)\]")
+_CITE_RE = re.compile(r"\[([^\[\]]{1,160})\]")  # any bracket; it is a citation if it names a known key
+_KEY_RE = re.compile(r"[A-Za-z][\w:\-]*")
+_CITE_PAGE_RE = re.compile(r"\bp(?:p|age)?\.?\s*(\d+(?:\s*[-–]\s*\d+)?)")
 _UNICODE = {"–": "--", "—": "---", "‘": "`", "’": "'", "“": "``", "”": "''"}
 
 
@@ -53,11 +55,14 @@ def to_latex(text: str, cite_keys: set[str]) -> str:
         placeholders: list[str] = []
 
         def _cite(m: re.Match, placeholders: list[str] = placeholders) -> str:
-            keys = [k.strip() for k in re.split(r"[,;]", m.group(1))]
-            known = [k for k in keys if k in cite_keys]
+            known = list(dict.fromkeys(k for k in _KEY_RE.findall(m.group(1)) if k in cite_keys))
             if not known:
                 return m.group(0)
-            placeholders.append(r"\cite{" + ",".join(known) + "}")
+            page = _CITE_PAGE_RE.search(m.group(1))
+            if page and len(known) == 1:  # [key, p. 6] -> \cite[p.~6]{key}
+                placeholders.append(rf"\cite[p.~{page.group(1).replace(' ', '')}]{{{known[0]}}}")
+            else:
+                placeholders.append(r"\cite{" + ",".join(known) + "}")
             return f"@@CITE{len(placeholders) - 1}@@"
 
         piece = escape_latex(_CITE_RE.sub(_cite, piece))

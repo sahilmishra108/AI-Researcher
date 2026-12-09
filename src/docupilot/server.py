@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -44,8 +44,14 @@ class ResearchRequest(BaseModel):
     max_papers: int = Field(DEFAULT_PAPERS, ge=MIN_PAPERS, le=MAX_PAPERS)
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=8000)
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
 
 
 @dataclass
@@ -259,7 +265,8 @@ def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
             raise HTTPException(409, "The review is still being generated.")
         with job.lock:
             try:
-                answer = job.pipeline.kb.ask(job.pipeline.llm, req.question.strip())
+                history = [t.model_dump() for t in req.history]
+                answer = job.pipeline.kb.ask(job.pipeline.llm, req.question.strip(), history=history)
             except Exception as exc:
                 logger.exception("Question failed for job %s", job.id)
                 raise HTTPException(502, public_error(exc)) from exc
@@ -278,7 +285,7 @@ def create_app(pipeline_factory: PipelineFactory | None = None) -> FastAPI:
                 else None,
                 "snippet": doc.page_content[:280],
             })
-        return {"answer": answer.text, "sources": sources}
+        return {"answer": answer.text, "sources": sources, "grounded": answer.grounded}
 
     @app.post("/api/jobs/{job_id}/documents", status_code=201)
     def upload(job_id: str, file: UploadFile = File(...)) -> dict:  # noqa: B008
