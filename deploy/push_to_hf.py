@@ -11,6 +11,7 @@ header, and pushes it; your branch is not changed. It asks for a Hugging Face *w
 
 from __future__ import annotations
 
+import base64
 import getpass
 import os
 import shutil
@@ -69,7 +70,8 @@ def main() -> None:
     # config or credential manager, and does not appear on the command line.
     push_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
                 "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
-                "GIT_CONFIG_KEY_1": "http.extraHeader", "GIT_CONFIG_VALUE_1": f"Authorization: Bearer {token}"}
+                "GIT_CONFIG_KEY_1": "http.extraHeader",
+                "GIT_CONFIG_VALUE_1": "Authorization: Basic " + base64.b64encode(f"hf:{token}".encode()).decode()}
 
     tmp = Path(tempfile.mkdtemp(prefix="docupilot-space-"))
     shutil.rmtree(tmp)
