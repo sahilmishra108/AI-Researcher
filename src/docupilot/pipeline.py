@@ -71,7 +71,7 @@ class ResearchPipeline:
     def __init__(
         self,
         llm: BaseChatModel,
-        embeddings: Embeddings,
+        embeddings: Embeddings | None,
         settings: Settings | None = None,
         search_fn: SearchFn | None = None,
         pdf_fetcher: Callable[[Paper], bytes] | None = None,

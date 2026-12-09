@@ -93,10 +93,13 @@ class Answer:
 
 
 class KnowledgeBase:
-    """Paper chunks indexed for hybrid (BM25 + dense) retrieval, plus the papers they came from."""
+    """Paper chunks indexed for hybrid (BM25 + dense) retrieval, plus the papers they came from.
 
-    def __init__(self, embeddings: Embeddings, rrf_k: int = 60):
-        self.store = InMemoryVectorStore(embeddings)
+    With ``embeddings=None`` retrieval is keyword-only (BM25), for hosts too small to run an embedding model.
+    """
+
+    def __init__(self, embeddings: Embeddings | None, rrf_k: int = 60):
+        self.store = InMemoryVectorStore(embeddings) if embeddings is not None else None
         self.papers: dict[str, Paper] = {}
         self.docs: list[Document] = []
         self._tokens: list[Counter] = []
@@ -111,8 +114,9 @@ class KnowledgeBase:
     def add(self, paper: Paper, chunks: list[Document], batch_size: int = 64) -> None:
         start = len(self.docs)
         ids = [str(start + i) for i in range(len(chunks))]
-        for i in range(0, len(chunks), batch_size):
-            self.store.add_documents(chunks[i : i + batch_size], ids=ids[i : i + batch_size])
+        if self.store is not None:
+            for i in range(0, len(chunks), batch_size):
+                self.store.add_documents(chunks[i : i + batch_size], ids=ids[i : i + batch_size])
         for doc in chunks:
             counts = Counter(tokenize(doc.page_content))
             self._tokens.append(counts)
@@ -149,9 +153,12 @@ class KnowledgeBase:
         # A review holds a few hundred passages, so rank every candidate both ways; a passage that ranks
         # well on keywords and only moderately on meaning still beats one that ranks well on neither.
         flt = (lambda d: d.metadata.get("arxiv_id") == arxiv_id) if arxiv_id else None
-        dense = [int(d.id) for d in self.store.similarity_search(query, k=len(candidates), filter=flt)
-                 if d.id is not None]
+        dense = [] if self.store is None else [
+            int(d.id) for d in self.store.similarity_search(query, k=len(candidates), filter=flt) if d.id is not None
+        ]
         sparse = self._bm25(query, candidates)
+        if not dense and not sparse:  # keyword-only and no word in common: fall back to document order
+            sparse = candidates
         fused: dict[int, float] = {}
         for ranking in (dense, sparse):
             for rank, i in enumerate(ranking):

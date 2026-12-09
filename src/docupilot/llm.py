@@ -71,8 +71,12 @@ class LocalEmbeddings(Embeddings):
         return next(iter(self._model.query_embed(text))).tolist()
 
 
-def make_embeddings(settings: Settings | None = None) -> Embeddings:
+def make_embeddings(settings: Settings | None = None) -> Embeddings | None:
+    """The local embedding model, or ``None`` when DOCUPILOT_EMBEDDINGS=none selects keyword-only retrieval
+    (for hosts with about 512 MB of memory, where the model and its runtime don't fit)."""
     settings = settings or get_settings()
+    if os.environ.get("DOCUPILOT_EMBEDDINGS", "").strip().lower() in ("none", "off", "bm25"):
+        return None
     return LocalEmbeddings(settings.embedding_model, cache_dir=str(settings.data_dir / "models"))
 
 

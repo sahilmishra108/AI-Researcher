@@ -24,6 +24,17 @@ def test_hybrid_retrieval_finds_exact_terms(fake_embeddings, paper):
     assert top[0].metadata["page"] == 12
 
 
+def test_keyword_only_mode(paper, monkeypatch):
+    from docupilot.llm import make_embeddings
+
+    monkeypatch.setenv("DOCUPILOT_EMBEDDINGS", "none")
+    assert make_embeddings() is None
+    kb = _kb(None, paper)
+    assert kb.retrieve("What rank r does LoRA use?", k=3)[0].metadata["page"] == 12
+    # No shared words: still returns passages rather than nothing.
+    assert len(kb.retrieve("zzz qqq", k=2)) == 2
+
+
 def test_retrieval_filtered_to_one_paper(fake_embeddings, paper):
     kb = _kb(fake_embeddings, paper)
     kb.add(paper, [_doc("LoRA rank details from another paper.", key="other2020paper", page=3)])

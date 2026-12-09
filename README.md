@@ -108,8 +108,9 @@ The repo includes a [Render Blueprint](render.yaml) for a free web service:
 1. In the Render dashboard choose **New → Blueprint** and select this GitHub repository.
 2. When asked, paste your Groq key as `GROQ_API_KEY`, then click **Apply**.
 
-The free plan has 512 MB of memory and 0.1 CPU, so the Blueprint embeds passages in small batches and runs
-one review at a time; reviews take a few minutes longer than locally. Free services sleep after 15 minutes
+The free plan has 512 MB of memory and 0.1 CPU, too little for the local embedding model, so the Blueprint
+sets `DOCUPILOT_EMBEDDINGS=none` (keyword-only BM25 retrieval, about 150 MB) and runs one review at a time.
+Run locally or on a larger host for full hybrid retrieval. Free services sleep after 15 minutes
 without traffic and take about a minute to wake.
 
 ### Deploy to Hugging Face Spaces (PRO)
@@ -154,6 +155,7 @@ Interactive docs are at `/api/docs` while the server is running.
 | `DOCUPILOT_PUBLIC` | off locally, on in Docker: per-visitor limits and private "Recent" lists |
 | `DOCUPILOT_REVIEWS_PER_HOUR` · `_PER_DAY` | `3` per visitor · `40` in total (public mode) |
 | `DOCUPILOT_QUESTIONS_PER_HOUR` · `DOCUPILOT_UPLOADS_PER_HOUR` | `40` · `5` per visitor (public mode) |
+| `DOCUPILOT_EMBEDDINGS` | unset = hybrid retrieval; `none` = keyword-only, for hosts with ~512 MB |
 | `DOCUPILOT_MAX_RUNNING` | `2` reviews at once (`1` on small hosts) |
 | `DOCUPILOT_EMBED_BATCH` · `DOCUPILOT_EMBED_THREADS` | `16` · all cores (`4` · `1` to fit in 512 MB) |
 

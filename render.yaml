@@ -17,7 +17,10 @@ services:
         value: "1"
       - key: DOCUPILOT_DATA_DIR
         value: /tmp/docupilot
-      # Fit in the free plan's 512 MB: small embedding batches, one thread, one review at a time.
+      # Fit in the free plan's 512 MB: keyword-only (BM25) retrieval, since the local embedding model and
+      # its runtime don't fit; one review at a time. The batch/thread settings apply if embeddings are on.
+      - key: DOCUPILOT_EMBEDDINGS
+        value: none
       - key: DOCUPILOT_EMBED_BATCH
         value: "4"
       - key: DOCUPILOT_EMBED_THREADS
