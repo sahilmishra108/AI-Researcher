@@ -18,6 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from .arxiv_client import Paper, search_papers
 from .config import Settings, get_settings
 from .latex import compile_latex, render_fallback_pdf, render_latex
+from .llm import structured
 from .pdf_loader import chunk_paper, download_pdf, extract_pages
 from .rag import KnowledgeBase, format_context
 from .schemas import PaperSummary, ResearchReport, SearchPlan
@@ -25,6 +26,22 @@ from .schemas import PaperSummary, ResearchReport, SearchPlan
 logger = logging.getLogger(__name__)
 
 SearchFn = Callable[[str, int], list[Paper]]
+
+
+def raise_if_fatal(exc: Exception) -> None:
+    """Re-raise auth/billing errors with a readable message: retrying or degrading can't fix those."""
+    status = getattr(exc, "status_code", None)
+    if status not in (401, 402, 403):
+        return
+    body = getattr(exc, "body", None)
+    detail = body.get("error", body) if isinstance(body, dict) else (body or exc)
+    hint = {
+        401: "The API token is invalid or expired.",
+        402: "The provider account has no credits left (Hugging Face free accounts get a small monthly "
+             "allowance). Add credits, or switch provider in the sidebar / DOCUPILOT_PROVIDER.",
+        403: "The token lacks permission. For Hugging Face, enable 'Make calls to Inference Providers'.",
+    }[status]
+    raise RuntimeError(f"Model provider error {status}: {str(detail).rstrip('.')}. {hint}") from exc
 
 
 class ResearchState(TypedDict, total=False):
@@ -63,12 +80,13 @@ class ResearchPipeline:
     def plan_queries(self, state: ResearchState) -> dict:
         topic = state["topic"]
         try:
-            plan = self.llm.with_structured_output(SearchPlan).invoke(
+            plan = structured(self.llm, SearchPlan).invoke(
                 "You plan literature searches on arXiv. Propose 2-3 short, distinct keyword queries that "
                 f"together cover the main angles of this research topic: {topic!r}"
             )
             queries = [q for q in plan.queries if q.strip()][:3]
         except Exception as exc:
+            raise_if_fatal(exc)
             logger.warning("Query planning failed, using topic as query: %s", exc)
             queries = []
         return {"queries": [topic, *[q for q in queries if q.lower() != topic.lower()]]}
@@ -106,8 +124,9 @@ class ResearchPipeline:
         return {"warnings": warnings}
 
     def summarize(self, state: ResearchState) -> dict:
-        summarizer = self.llm.with_structured_output(PaperSummary)
+        summarizer = structured(self.llm, PaperSummary)
         summaries: list[PaperSummary] = []
+        warnings = list(state.get("warnings", []))
         for paper in state["papers"]:
             evidence = self.kb.retrieve(
                 f"{state['topic']} method results contributions limitations", k=6, arxiv_id=paper.arxiv_id
@@ -119,10 +138,16 @@ class ResearchPipeline:
                 f"Excerpts from the full text:\n{format_context(evidence)}\n\n"
                 "Summarise this paper faithfully. Use only the information above."
             )
-            summary = summarizer.invoke(prompt)
+            try:
+                summary = summarizer.invoke(prompt)
+            except Exception as exc:
+                raise_if_fatal(exc)
+                warnings.append(f"Could not summarise {paper.arxiv_id}; using its abstract ({exc}).")
+                summary = PaperSummary(arxiv_id=paper.arxiv_id, problem=paper.summary[:400], method="See abstract.",
+                                       key_findings=[], limitations="Not assessed.", relevance="")
             summary.arxiv_id = paper.arxiv_id
             summaries.append(summary)
-        return {"summaries": summaries}
+        return {"summaries": summaries, "warnings": warnings}
 
     def synthesize(self, state: ResearchState) -> dict:
         papers = {p.arxiv_id: p for p in state["papers"]}
@@ -134,14 +159,21 @@ class ResearchPipeline:
         )
         evidence = format_context(self.kb.retrieve(state["topic"], k=8))
         keys = ", ".join(p.cite_key for p in state["papers"])
-        report = self.llm.with_structured_output(ResearchReport).invoke(
+        try:
+            report = self._write_report(state, digest, evidence, keys)
+        except Exception as exc:
+            raise_if_fatal(exc)
+            raise
+        return {"report": report}
+
+    def _write_report(self, state: ResearchState, digest: str, evidence: str, keys: str) -> ResearchReport:
+        return structured(self.llm, ResearchReport).invoke(
             "You are writing an academic literature review.\n"
             f"Topic: {state['topic']}\n\nPaper summaries:\n{digest}\n\n"
             f"Supporting excerpts:\n{evidence}\n\n"
             "Write a structured review that compares and synthesises the papers rather than listing them. "
             f"Cite with these keys only, in square brackets: {keys}. Do not invent papers, numbers or results."
         )
-        return {"report": report}
 
     def render(self, state: ResearchState) -> dict:
         tex = render_latex(state["report"], state["papers"], state["topic"])

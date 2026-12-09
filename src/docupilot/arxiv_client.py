@@ -132,15 +132,16 @@ def search_arxiv(
             return papers
         except (requests.RequestException, ET.ParseError) as exc:
             last_error = exc
-            logger.warning("arXiv request failed (attempt %d/%d): %s", attempt, retries, exc)
+            logger.info("arXiv request failed (attempt %d/%d): %s", attempt, retries, exc)
             rate_limited = isinstance(exc, requests.HTTPError) and exc.response is not None \
                 and exc.response.status_code in (429, 503)
             if rate_limited:
-                # Waiting it out takes minutes; back off arXiv and let the caller use the fallback index.
-                _blocked_until = time.monotonic() + _BLOCK_SECONDS
-                break
+                break  # Waiting out a rate limit takes minutes; let the caller use the fallback index.
             if attempt < retries:
                 time.sleep(2**attempt)
+    _blocked_until = time.monotonic() + _BLOCK_SECONDS
+    logger.warning("arXiv API unavailable (%s); using OpenAlex for the next %d min.",
+                   type(last_error).__name__, _BLOCK_SECONDS // 60)
     raise RuntimeError(f"arXiv search failed: {last_error}")
 
 
@@ -218,7 +219,7 @@ def search_papers(query: str, max_results: int = 5, cache_dir: Path | None = Non
     try:
         papers = search_arxiv(query, max_results=max_results)
     except RuntimeError as exc:
-        logger.warning("%s Falling back to OpenAlex.", exc)
+        logger.info("%s Falling back to OpenAlex.", exc)
         papers = search_openalex(query, max_results=max_results)
     if cache_file is not None and papers:
         cache_file.parent.mkdir(parents=True, exist_ok=True)

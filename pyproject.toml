@@ -1,15 +1,17 @@
 [project]
 name = "docupilot"
 version = "1.0.0"
-description = "AI research assistant: arXiv search, PDF RAG and cited LaTeX literature reviews with LangGraph + Gemini."
+description = "AI research assistant: arXiv search, PDF RAG and cited LaTeX literature reviews with LangGraph and open LLMs."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Sahil Mishra" }]
-keywords = ["rag", "langchain", "langgraph", "gemini", "arxiv", "latex", "research"]
+keywords = ["rag", "langchain", "langgraph", "huggingface", "llama", "gemini", "arxiv", "latex", "research"]
 dependencies = [
     "langchain-core>=0.3.30",
     "langchain-text-splitters>=0.3.0",
+    "langchain-openai>=0.3.0",
+    "fastembed>=0.5",
     "langchain-google-genai>=2.1.0",
     "langgraph>=0.3.0",
     "pydantic>=2.7",

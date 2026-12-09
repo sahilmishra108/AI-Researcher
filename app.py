@@ -8,12 +8,20 @@ import re
 import streamlit as st
 
 from docupilot import __version__
-from docupilot.config import get_settings
+from docupilot.config import PROVIDERS, get_settings
 from docupilot.latex import find_latex_engine
 from docupilot.pdf_loader import chunk_paper, load_uploaded_pdf
 from docupilot.pipeline import STEP_LABELS, ResearchPipeline
 
 st.set_page_config(page_title="DocuPilot - AI Research Assistant", page_icon="📚", layout="wide")
+
+HF_MODELS = [
+    "meta-llama/Llama-3.3-70B-Instruct",
+    "Qwen/Qwen2.5-72B-Instruct",
+    "google/gemma-3-27b-it",
+    "openai/gpt-oss-20b",
+    "meta-llama/Llama-3.1-8B-Instruct",
+]
 
 EXAMPLES = [
     "Retrieval-augmented generation for question answering",
@@ -30,32 +38,49 @@ def sidebar():
     with st.sidebar:
         st.title("📚 DocuPilot")
         st.caption(f"AI research assistant · v{__version__}")
-        key = settings.google_api_key
-        if not key:
-            key = st.text_input(
-                "Google Gemini API key",
-                type="password",
-                help="Used only for this browser session. Get a free key at aistudio.google.com/apikey.",
-            )
+        provider = st.radio(
+            "Model provider",
+            PROVIDERS,
+            index=PROVIDERS.index(settings.provider),
+            format_func=lambda p: {"huggingface": "🤗 Hugging Face (open models)", "gemini": "Google Gemini"}[p],
+        )
+        settings = dataclasses.replace(settings, provider=provider)
+        if provider == "huggingface":
+            model = st.selectbox("Open model", HF_MODELS, index=_index(HF_MODELS, settings.hf_chat_model),
+                                 accept_new_options=True)
+            settings = dataclasses.replace(settings, hf_chat_model=model)
+            key_label, key_help = "Hugging Face token", "Free at huggingface.co/settings/tokens"
         else:
-            st.success("Gemini API key loaded from environment")
-        settings = dataclasses.replace(settings, google_api_key=key or "")
+            key_label, key_help = "Gemini API key", "Free at aistudio.google.com/apikey"
+        if settings.api_key:
+            st.success(f"{key_label} loaded from .env")
+        else:
+            key = st.text_input(key_label, type="password", help=key_help + ". Used only for this browser session.")
+            field = "hf_token" if provider == "huggingface" else "google_api_key"
+            settings = dataclasses.replace(settings, **{field: key.strip()})
         max_papers = st.slider("Papers to review", 2, 10, 5)
         engine = find_latex_engine()
         st.caption(f"LaTeX engine: **{engine or 'none (built-in PDF fallback)'}**")
-        st.caption(f"Model: `{settings.chat_model}`")
+        if provider == "huggingface":
+            st.caption(f"Embeddings: `{settings.hf_embedding_model}` (runs locally)")
         if st.button("Reset session", use_container_width=True):
-            for k in ("pipeline", "state", "chat"):
+            for k in ("pipeline", "pipeline_key", "state", "chat", "uploaded"):
                 st.session_state.pop(k, None)
             st.rerun()
     return settings, max_papers
 
 
+def _index(options: list[str], value: str) -> int:
+    return options.index(value) if value in options else 0
+
+
 def get_pipeline(settings) -> ResearchPipeline:
     from docupilot.llm import make_chat_model, make_embeddings
 
-    if "pipeline" not in st.session_state:
+    key = (settings.provider, settings.chat_model)
+    if st.session_state.get("pipeline_key") != key or "pipeline" not in st.session_state:
         st.session_state.pipeline = ResearchPipeline(make_chat_model(settings), make_embeddings(settings), settings)
+        st.session_state.pipeline_key = key
     return st.session_state.pipeline
 
 
@@ -77,8 +102,8 @@ def research_tab(settings, max_papers):
             st.info("Enter a topic or pick an example. DocuPilot will search arXiv, read the PDFs, build a RAG "
                     "index, summarise every paper and write a LaTeX report with citations.")
         return
-    if not settings.google_api_key:
-        st.warning("Add your Gemini API key in the sidebar to start.")
+    if not settings.api_key:
+        st.warning("Add your API token in the sidebar to start.")
         return
 
     st.session_state.pop("pipeline", None)  # fresh knowledge base per research run
@@ -152,7 +177,7 @@ def report_tab():
 def ask_tab(settings):
     st.subheader("Ask questions grounded in the papers")
     uploads = st.file_uploader("Add your own PDFs to the knowledge base", type="pdf", accept_multiple_files=True)
-    if uploads and settings.google_api_key:
+    if uploads and settings.api_key:
         pipeline = get_pipeline(settings)
         added = st.session_state.setdefault("uploaded", set())
         for f in uploads:
