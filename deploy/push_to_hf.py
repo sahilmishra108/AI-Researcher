@@ -1,6 +1,7 @@
 """Deploy the current commit to a Hugging Face Space.
 
     python deploy/push_to_hf.py <username>/<space-name>
+    python deploy/push_to_hf.py --export <folder>    # files to drag onto the Space's upload page
 
 Free Spaces use the Gradio SDK, which installs requirements.txt and runs app.py on port 7860. This
 builds a one-off commit in a temporary worktree that adds those two files and the Space's README
@@ -29,12 +30,37 @@ def git(*args: str, cwd: Path = ROOT) -> str:
                           stdout=subprocess.PIPE).stdout.strip()
 
 
+def prepare(tmp: Path) -> None:
+    """Add the Space README header, app.py and requirements.txt to a checkout."""
+    readme = tmp / "README.md"
+    header = (ROOT / "deploy" / "hf_space_header.md").read_text(encoding="utf-8")
+    readme.write_text(header + readme.read_text(encoding="utf-8"), encoding="utf-8")
+    shutil.copy(ROOT / "deploy" / "space_app.py", tmp / "app.py")
+    deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    (tmp / "requirements.txt").write_text("\n".join(deps) + "\n", encoding="utf-8")
+
+
 def main() -> None:
-    if len(sys.argv) != 2 or sys.argv[1].count("/") != 1:
+    export_dir = None
+    if len(sys.argv) == 3 and sys.argv[1] == "--export":  # write the Space files for a browser upload
+        export_dir = Path(sys.argv[2]).resolve()
+    elif len(sys.argv) != 2 or sys.argv[1].count("/") != 1:
         sys.exit(__doc__)
     space = sys.argv[1]
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("Commit your changes first: only committed files are deployed.")
+    if export_dir:
+        tmp = Path(tempfile.mkdtemp(prefix="docupilot-space-"))
+        shutil.rmtree(tmp)
+        git("worktree", "add", "--detach", str(tmp), "HEAD")
+        try:
+            prepare(tmp)
+            shutil.rmtree(export_dir, ignore_errors=True)
+            shutil.copytree(tmp, export_dir, ignore=shutil.ignore_patterns(".git", ".github", "tests"))
+        finally:
+            git("worktree", "remove", "--force", str(tmp))
+        print(f"Space files written to {export_dir}")
+        return
     token = os.environ.get("HF_TOKEN") or getpass.getpass(
         "Paste your Hugging Face WRITE token (input is hidden), then press Enter: ").strip()
     if not token.startswith("hf_"):
@@ -49,12 +75,7 @@ def main() -> None:
     shutil.rmtree(tmp)
     git("worktree", "add", "--detach", str(tmp), "HEAD")
     try:
-        readme = tmp / "README.md"
-        header = (ROOT / "deploy" / "hf_space_header.md").read_text(encoding="utf-8")
-        readme.write_text(header + readme.read_text(encoding="utf-8"), encoding="utf-8")
-        shutil.copy(ROOT / "deploy" / "space_app.py", tmp / "app.py")
-        deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
-        (tmp / "requirements.txt").write_text("\n".join(deps) + "\n", encoding="utf-8")
+        prepare(tmp)
         git("add", "README.md", "app.py", "requirements.txt", cwd=tmp)
         git("-c", "user.name=DocuPilot deploy", "-c", "user.email=deploy@localhost",
             "commit", "-q", "-m", "Hugging Face Space configuration", cwd=tmp)
