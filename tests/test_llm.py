@@ -47,6 +47,22 @@ def test_model_errors_become_safe_messages():
     raise_if_fatal(ValueError("not fatal"))  # other errors pass through untouched
 
 
+def test_daily_quota_message():
+    from docupilot.pipeline import ModelServiceError, raise_if_fatal
+
+    class Err(Exception):
+        status_code = 429
+
+    daily = Err("Rate limit reached for model `secret-model` on tokens per day (TPD): Limit 200000. "
+                "Please try again in 19m18.624s.")
+    with pytest.raises(ModelServiceError) as info:
+        raise_if_fatal(daily)
+    assert str(info.value) == "The AI service's free daily allowance is used up. Please try again in about 19m."
+    with pytest.raises(ModelServiceError) as info:
+        raise_if_fatal(Err("Rate limit reached on tokens per minute (TPM)"))
+    assert "Wait a minute" in str(info.value)
+
+
 def test_settings_require_groq_key():
     assert Settings(groq_api_key="gk").require_api_key() == "gk"
     with pytest.raises(RuntimeError, match="GROQ_API_KEY"):

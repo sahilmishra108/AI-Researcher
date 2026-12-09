@@ -8,6 +8,7 @@ Each step is a node; progress is streamed to the caller so a UI can show live st
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypedDict
@@ -51,7 +52,12 @@ def raise_if_fatal(exc: Exception) -> None:
     if status not in _FATAL_MESSAGES:
         return
     logger.error("Model service error %s: %s", status, exc)
-    raise ModelServiceError(_FATAL_MESSAGES[status]) from exc
+    message = _FATAL_MESSAGES[status]
+    if status == 429 and re.search(r"per day|\bTPD\b|\bRPD\b", str(exc)):
+        wait = re.search(r"try again in ((?:\d+h)?(?:\d+m)?)", str(exc))
+        when = f"in about {wait.group(1)}" if wait and wait.group(1) else "later"
+        message = f"The AI service's free daily allowance is used up. Please try again {when}."
+    raise ModelServiceError(message) from exc
 
 
 class ResearchState(TypedDict, total=False):
