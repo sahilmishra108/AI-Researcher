@@ -101,10 +101,23 @@ are downloaded at build time. The key is passed in at runtime and is never baked
 runs in **public mode** (`DOCUPILOT_PUBLIC=1`): each visitor gets a usage budget and sees only their own
 reviews in "Recent".
 
-### Deploy to Hugging Face Spaces (free)
+### Deploy to Render (free)
 
-1. Create a Space at <https://huggingface.co/new-space> with the free **Gradio** SDK, template
-   **Blank**. (Docker Spaces need a paid plan.)
+The repo includes a [Render Blueprint](render.yaml) for a free web service:
+
+1. In the Render dashboard choose **New → Blueprint** and select this GitHub repository.
+2. When asked, paste your Groq key as `GROQ_API_KEY`, then click **Apply**.
+
+The free plan has 512 MB of memory and 0.1 CPU, so the Blueprint embeds passages in small batches and runs
+one review at a time; reviews take a few minutes longer than locally. Free services sleep after 15 minutes
+without traffic and take about a minute to wake.
+
+### Deploy to Hugging Face Spaces (PRO)
+
+Free Spaces now only offer ZeroGPU hardware, which requires a GPU function; with PRO, use CPU basic.
+
+1. Create a Space at <https://huggingface.co/new-space> with the **Gradio** SDK, template **Blank**,
+   hardware **CPU basic**.
 2. In the Space's **Settings → Variables and secrets**, add a *secret* named `GROQ_API_KEY`.
 3. Deploy the current commit (paste a Hugging Face *write* token when asked, or set `HF_TOKEN`):
 
@@ -141,6 +154,8 @@ Interactive docs are at `/api/docs` while the server is running.
 | `DOCUPILOT_PUBLIC` | off locally, on in Docker: per-visitor limits and private "Recent" lists |
 | `DOCUPILOT_REVIEWS_PER_HOUR` · `_PER_DAY` | `3` per visitor · `40` in total (public mode) |
 | `DOCUPILOT_QUESTIONS_PER_HOUR` · `DOCUPILOT_UPLOADS_PER_HOUR` | `40` · `5` per visitor (public mode) |
+| `DOCUPILOT_MAX_RUNNING` | `2` reviews at once (`1` on small hosts) |
+| `DOCUPILOT_EMBED_BATCH` · `DOCUPILOT_EMBED_THREADS` | `16` · all cores (`4` · `1` to fit in 512 MB) |
 
 ## Testing
 

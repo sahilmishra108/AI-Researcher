@@ -36,7 +36,8 @@ logger = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "web"
 MIN_PAPERS, MAX_PAPERS, DEFAULT_PAPERS = 2, 8, 4
 MAX_JOBS = 30  # finished jobs kept in memory
-MAX_RUNNING = 2  # concurrent research runs (Groq's free tier is rate-limited)
+# Concurrent research runs: Groq's free tier is rate-limited, and small hosts (512 MB) should use 1.
+MAX_RUNNING = max(1, int(os.environ.get("DOCUPILOT_MAX_RUNNING", "2") or 2))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 PipelineFactory = Callable[[], ResearchPipeline]
@@ -298,7 +299,7 @@ def create_app(pipeline_factory: PipelineFactory | None = None, public: bool | N
         topic = " ".join(req.topic.split())
         with jobs_lock:
             if sum(j.status in ("queued", "running") for j in jobs.values()) >= MAX_RUNNING:
-                raise HTTPException(429, "Two reviews are already running. Please wait for one to finish.")
+                raise HTTPException(429, "The server is busy with another review. Please try again in a few minutes.")
             owner = check_limit("review", request, limits.reviews_per_hour,
                                 f"This demo allows {limits.reviews_per_hour} reviews per hour per visitor. "
                                 "Please try again later.")

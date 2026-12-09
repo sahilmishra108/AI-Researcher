@@ -1,0 +1,26 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Free web service. GROQ_API_KEY is entered in the Render dashboard (sync: false), never committed.
+services:
+  - type: web
+    name: docupilot
+    runtime: python
+    plan: free
+    buildCommand: pip install .
+    startCommand: docupilot serve --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/config
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DOCUPILOT_PUBLIC
+        value: "1"
+      - key: DOCUPILOT_DATA_DIR
+        value: /tmp/docupilot
+      # Fit in the free plan's 512 MB: small embedding batches, one thread, one review at a time.
+      - key: DOCUPILOT_EMBED_BATCH
+        value: "4"
+      - key: DOCUPILOT_EMBED_THREADS
+        value: "1"
+      - key: DOCUPILOT_MAX_RUNNING
+        value: "1"

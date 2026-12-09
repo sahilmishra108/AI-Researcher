@@ -48,16 +48,21 @@ class LocalEmbeddings(Embeddings):
     """Runs an open sentence-embedding model (from the Hugging Face Hub) locally on CPU via FastEmbed
     (ONNX, no PyTorch), so embeddings cost nothing and need no API key."""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", cache_dir: str | None = None):
+    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", cache_dir: str | None = None,
+                 batch_size: int | None = None, threads: int | None = None):
         # Windows without Developer Mode can't symlink; the HF cache still works, so skip the warning.
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         from fastembed import TextEmbedding
 
+        # Small batches and few threads keep peak memory low enough for 512 MB hosts (e.g. Render's free
+        # tier); set DOCUPILOT_EMBED_BATCH / DOCUPILOT_EMBED_THREADS higher on bigger machines.
+        self.batch_size = batch_size or int(os.environ.get("DOCUPILOT_EMBED_BATCH", "16"))
+        threads = threads or int(os.environ.get("DOCUPILOT_EMBED_THREADS", "0")) or None
         self.model_name = model_name
-        self._model = TextEmbedding(model_name=model_name, cache_dir=cache_dir)
+        self._model = TextEmbedding(model_name=model_name, cache_dir=cache_dir, threads=threads)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return [v.tolist() for v in self._model.embed(texts)]
+        return [v.tolist() for v in self._model.embed(texts, batch_size=self.batch_size)]
 
     def embed_query(self, text: str) -> list[float]:
         return next(iter(self._model.query_embed(text))).tolist()
